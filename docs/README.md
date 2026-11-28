@@ -17,7 +17,10 @@ Ce dossier découpe le cahier des charges initial en fichiers thématiques, plus
 7. [Multiplateforme & DevOps](07-devops-multiplateforme.md) — responsive, CI/CD, Docker
 8. [Roadmap](08-roadmap.md) — versions 0.1 → 1.0
 9. [Idées futures](09-idees-futures.md) — replay, bots, clans, workshop, événements...
+10. [Audit technique et pistes graphiques](10-audit-graphismes.md) — modes tactique et graphique, 3D, points à corriger
 
 ## Statut
 
 Squelette du projet en place (`front`, `back` — avec le moteur de jeu, le protocole et l'éditeur en interne —, `db`), avec CI, lint, tests et Docker. Prochaine étape : continuer l'implémentation en suivant la [roadmap](08-roadmap.md).
+- [Nouveaux modes de jeu (règles)](11-nouveaux-modes.md)
+- [Reprendre le travail](reprise/REPRISE.md)

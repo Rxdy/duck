@@ -11,6 +11,7 @@ import {
   stopAmbientLoop,
 } from "../lib/audio.js";
 import { WS_URL } from "../lib/serverUrl.js";
+import { loadSession } from "../lib/session.js";
 
 /**
  * Comme useGameSocket, mais rejoint une partie d'entraînement solo sur une
@@ -20,6 +21,7 @@ export function useTestGameSocket(map: EditorMap) {
   const store = useGameStore();
   const settings = useSettingsStore();
   let socket: WebSocket | null = null;
+  store.reset();
 
   onMounted(() => {
     socket = new WebSocket(WS_URL);
@@ -27,6 +29,7 @@ export function useTestGameSocket(map: EditorMap) {
     socket.addEventListener("open", () => {
       send(socket!, {
         type: "JOIN_TEST",
+        token: loadSession()?.token,
         map: {
           width: map.width,
           height: map.height,
@@ -46,6 +49,8 @@ export function useTestGameSocket(map: EditorMap) {
         const previousScores = new Map(store.players.map((p) => [p.id, p.score]));
         const anyoneScored = message.players.some((p) => p.score > (previousScores.get(p.id) ?? 0));
         store.setPlayers(message.players);
+        // Le premier état est reçu pendant le décompte, les suivants après.
+        if (message.countdownMs) store.setPlayableAt(Date.now() + message.countdownMs);
         if (anyoneScored) playScoreSfx(settings.sfxVolume);
       }
     });

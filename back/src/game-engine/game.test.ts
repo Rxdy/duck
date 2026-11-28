@@ -18,7 +18,7 @@ function buildState(): GameState {
     id: "p1",
     name: "Duck",
     color: "yellow",
-    accessory: "none",
+    outfit: [],
     x: 0,
     y: 0,
     spawnX: 0,
@@ -41,6 +41,12 @@ describe("applyMove", () => {
     const state = buildState();
     const next = applyMove(state, "p1", "UP");
     expect(next.players[0]).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it("turns the player even when a wall blocks the step", () => {
+    const next = applyMove(buildState(), "p1", "UP");
+    expect(next.players[0]).toMatchObject({ x: 0, y: 0, facing: "UP" });
+    expect(applyMove(next, "p1", "LEFT").players[0]).toMatchObject({ facing: "LEFT" });
   });
 
   it("blocks movement outside the map bounds", () => {
@@ -84,7 +90,7 @@ describe("applyMove", () => {
       id: "p1",
       name: "A",
       color: "red",
-      accessory: "none",
+      outfit: [],
       x: 1,
       y: 2,
       spawnX: 0,
@@ -96,7 +102,7 @@ describe("applyMove", () => {
       id: "p2",
       name: "B",
       color: "blue",
-      accessory: "none",
+      outfit: [],
       x: 2,
       y: 1,
       spawnX: 2,
@@ -123,7 +129,7 @@ describe("applyMove", () => {
       id: "bot",
       name: "Bot",
       color: "cyan",
-      accessory: "none",
+      outfit: [],
       x: 1,
       y: 0,
       spawnX: 1,
@@ -148,7 +154,7 @@ describe("applyMove", () => {
       id: "p1",
       name: "A",
       color: "red",
-      accessory: "none",
+      outfit: [],
       x: 1,
       y: 0,
       spawnX: 0,
@@ -160,7 +166,7 @@ describe("applyMove", () => {
       id: "p2",
       name: "B",
       color: "blue",
-      accessory: "none",
+      outfit: [],
       x: 0,
       y: 5, // hors de la case visée par p1, juste pour ne pas bloquer le déplacement
       spawnX: 2,
@@ -189,7 +195,7 @@ describe("applyMove", () => {
       id: "p1",
       name: "A",
       color: "red",
-      accessory: "none",
+      outfit: [],
       x: 1,
       y: 0,
       spawnX: 0,
@@ -216,7 +222,7 @@ describe("toucher un adversaire", () => {
       id: "p1",
       name: "A",
       color: "red",
-      accessory: "none",
+      outfit: [],
       x: 1,
       y: 0,
       spawnX: 0,
@@ -228,7 +234,7 @@ describe("toucher un adversaire", () => {
       id: "p2",
       name: "B",
       color: "blue",
-      accessory: "none",
+      outfit: [],
       x: 2,
       y: 0,
       spawnX: 4,
@@ -327,7 +333,7 @@ describe("le campeur", () => {
           id: "attaquant",
           name: "A",
           color: "red",
-          accessory: "none",
+          outfit: [],
           x: 3,
           y: 0,
           spawnX: 0,
@@ -340,7 +346,7 @@ describe("le campeur", () => {
           id: "campeur",
           name: "B",
           color: "blue",
-          accessory: "none",
+          outfit: [],
           x: 4,
           y: 0,
           spawnX: 4,
