@@ -1,27 +1,25 @@
-# Fusion dans main : vérifications, puis construction et publication des images front et back sur GHCR.
-# Le Raspberry Pi (Watchtower, qui suit le tag « latest ») les déploie tout seul en quelques minutes.
-name: Images
+# Fusion dans dev : on construit les images front et back UNE fois, et on les publie sur GHCR. C'est le seul
+# endroit où l'on construit : staging et main reprennent ces mêmes images (promote.yml), sans rien reconstruire.
+#
+# Chaque image porte l'empreinte exacte du code (l'arbre Git, `tree-…`) : la promotion retrouve l'image d'un
+# code donné, quel que soit le commit de fusion qui l'apporte. Voir docs/15-livraison.md.
+name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [dev]
   workflow_dispatch:
 
 concurrency:
-  group: images
+  group: build-dev
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  ci:
-    name: CI
-    uses: ./.github/workflows/ci.yml
-
   publier:
-    name: Publier ${{ matrix.service }}
-    needs: ci
+    name: Construire et publier ${{ matrix.service }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -38,6 +36,9 @@ jobs:
             file: back/Dockerfile
     steps:
       - uses: actions/checkout@v4
+      - name: Empreinte du code
+        id: code
+        run: echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
       # Le Pi est en arm64, le poste de développement en amd64 : les images servent les deux.
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
@@ -53,8 +54,9 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/rxdy/duck-${{ matrix.service }}:latest
-            ghcr.io/rxdy/duck-${{ matrix.service }}:${{ github.sha }}
+            ghcr.io/rxdy/duck-${{ matrix.service }}:dev
+            ghcr.io/rxdy/duck-${{ matrix.service }}:sha-${{ github.sha }}
+            ghcr.io/rxdy/duck-${{ matrix.service }}:tree-${{ steps.code.outputs.tree }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

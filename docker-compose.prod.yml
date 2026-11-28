@@ -1,4 +1,5 @@
-# Production sur le Raspberry Pi : les images sont construites par la CI (images.yml) et tirées depuis GHCR, rien n'est
+# Production sur le Raspberry Pi : les images sont construites à la fusion dans dev (build.yml), promues jusqu'à main
+# (promote.yml, étiquette « latest ») et tirées depuis GHCR, rien n'est
 # compilé sur le Pi. Traefik (dépôt infra) découvre les labels tout seul : le DNS *.rxdy.fr pointe déjà sur le Pi, le
 # certificat HTTPS est automatique.
 #

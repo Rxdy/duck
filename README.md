@@ -61,10 +61,18 @@ dossiers d'un coup ; `make check` enchaîne les cinq, comme la CI.
 
 ## Workflow Git
 
-- `main` : code déployé en production. Protégée, pas de push ni de commit direct.
-- `dev` : intégration continue avant release. Protégée, pas de push ni de commit direct.
-- `feature/*` : toute nouvelle fonctionnalité ou correction se fait sur une branche dédiée, fusionnée
-  dans `dev` via pull request (revue + CI verte obligatoires).
+Le code ne monte que d'un cran à la fois, toujours par pull request avec CI verte
+([docs/15-livraison.md](docs/15-livraison.md)) :
+
+```
+feature/…, fix/…  ──PR──▶  dev  ──PR──▶  staging  ──PR──▶  main
+                         (build)      (promotion)      (promotion = production)
+```
+
+- `dev` : intégration. Ne reçoit que des branches enfants (`feature/*`, `fix/*`, …).
+- `staging` : recette, sur duck-staging.rxdy.fr. Ne reçoit que `dev`.
+- `main` : production, sur duck.rxdy.fr. Ne reçoit que `staging`.
+- Les trois sont protégées : pas de push ni de commit direct, administrateurs compris.
 
 Un hook Git local (`scripts/git-hooks/`) bloque déjà les commits/push directs sur `main` et `dev` ;
 les règles de protection GitHub côté serveur sont la garantie principale.
@@ -73,8 +81,10 @@ les règles de protection GitHub côté serveur sont la garantie principale.
 
 | Événement | Workflow | Ce qui se passe |
 |---|---|---|
-| Pull request vers `main` / `dev`, push sur `dev` | [`ci.yml`](.github/workflows/ci.yml) | Lint, format, typecheck, tests et build (`front/` et `back/`), puis les **vraies images** (nginx, serveur, Postgres) avec de vraies requêtes : [`scripts/tester-images.sh`](scripts/tester-images.sh) |
-| Fusion dans `main` | [`images.yml`](.github/workflows/images.yml) | La CI, puis les images `ghcr.io/rxdy/duck-front` et `duck-back` (`amd64` + `arm64`) en `latest`. Watchtower les déploie sur le Pi (vérification toutes les 5 minutes). |
+| Pull request vers `dev`, `staging` ou `main` | [`ci.yml`](.github/workflows/ci.yml) | La branche source est-elle autorisée ? Puis lint, format, typecheck, tests et build (`front/` et `back/`), et les **vraies images** (nginx, serveur, Postgres) avec de vraies requêtes : [`scripts/tester-images.sh`](scripts/tester-images.sh) |
+| Fusion dans `dev` | [`build.yml`](.github/workflows/build.yml) | **Seule construction** : les images `ghcr.io/rxdy/duck-front` et `duck-back` (`amd64` + `arm64`), étiquetées `dev`, `sha-…` et `tree-…` (l'empreinte du code). |
+| Fusion dans `staging` | [`promote.yml`](.github/workflows/promote.yml) | Les images de ce code reçoivent l'étiquette `staging`, sans être reconstruites. |
+| Fusion dans `main` | [`promote.yml`](.github/workflows/promote.yml) | Les mêmes images reçoivent `latest` : Watchtower les déploie sur le Pi (vérification toutes les 5 minutes). |
 | Tag `vX.Y.Z` | [`release.yml`](.github/workflows/release.yml) | Les images de ce commit reçoivent le tag de version (jamais reconstruites) et une release GitHub est créée |
 
 ```bash
