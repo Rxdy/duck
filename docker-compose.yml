@@ -39,5 +39,14 @@ services:
     depends_on:
       - back
 
+  # Boîte e-mail de test (développement) : attrape tout ce que le serveur envoie, sans rien faire
+  # partir. Lecture sur http://localhost:8035 ; le serveur envoie sur smtp://localhost:1035.
+  mail:
+    image: axllent/mailpit:v1.31.6
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAIL_UI_PORT:-8035}:8025"
+      - "127.0.0.1:${MAIL_SMTP_PORT:-1035}:1025"
+
 volumes:
   db_data:

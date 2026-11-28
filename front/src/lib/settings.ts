@@ -1,9 +1,10 @@
 import type { Direction } from "../types.js";
+import { SCENERY_MODES, type SceneryMode } from "./scenery.js";
 
 export type KeyBindings = Record<Direction, string>;
 
-/** Thème de l'interface (voir src/style.css pour les deux palettes). */
-export type Theme = "dark" | "light";
+/** Au doigt : des boutons sous le plateau, ou les quatre quarts de l'écran. */
+export type TouchControlsSetting = "boutons" | "zones";
 
 export interface Settings {
   musicVolume: number;
@@ -12,7 +13,9 @@ export interface Settings {
   hapticsEnabled: boolean;
   reducedMotion: boolean;
   colorblindMode: boolean;
-  theme: Theme;
+  touchControls: TouchControlsSetting;
+  /** Décor de la carte : tactique (sobre), paysage, ou selon l'appareil. */
+  scenery: SceneryMode;
 }
 
 export const DEFAULT_KEY_BINDINGS: KeyBindings = {
@@ -29,9 +32,10 @@ export const DEFAULT_SETTINGS: Settings = {
   hapticsEnabled: true,
   reducedMotion: false,
   colorblindMode: false,
-  // Sombre par défaut : c'est ce que voit un nouveau venu avant même que ses
-  // réglages soient lus, et le jeu a été dessiné comme ça.
-  theme: "dark",
+  // Des boutons par défaut : le doigt ne passe pas devant le plateau.
+  touchControls: "boutons",
+  // Tactique tant que le paysage n'est pas au point (herbe à refaire).
+  scenery: "tactique",
 };
 
 function clampVolume(value: unknown, fallback: number): number {
@@ -72,7 +76,13 @@ export function parseSettings(raw: unknown): Settings {
       typeof r.reducedMotion === "boolean" ? r.reducedMotion : DEFAULT_SETTINGS.reducedMotion,
     colorblindMode:
       typeof r.colorblindMode === "boolean" ? r.colorblindMode : DEFAULT_SETTINGS.colorblindMode,
-    theme: r.theme === "light" || r.theme === "dark" ? r.theme : DEFAULT_SETTINGS.theme,
+    touchControls:
+      r.touchControls === "boutons" || r.touchControls === "zones"
+        ? r.touchControls
+        : DEFAULT_SETTINGS.touchControls,
+    scenery: SCENERY_MODES.includes(r.scenery as SceneryMode)
+      ? (r.scenery as SceneryMode)
+      : DEFAULT_SETTINGS.scenery,
   };
 }
 

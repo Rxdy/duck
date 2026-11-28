@@ -12,14 +12,17 @@ Déplacements possibles : **Haut / Bas / Gauche / Droite**.
 
 ## Rythme de déplacement
 
-**Aucun plafond de vitesse.** Marteler la touche est un skill assumé : bien connaître une carte et enchaîner vite doit payer. Le jeu ne cadence donc pas les déplacements, c'est la main du joueur qui le fait.
+**Un pas dure le temps d'une glissade entière : 180 ms par case, pour tout le monde** (décision du 26/11/2026, qui
+remplace « aucun plafond de vitesse »). Marteler la touche ou en enfoncer deux ne fait plus avancer plus vite : le jeu
+se gagne sur le chemin et le moment choisis.
 
-Deux garde-fous, qui ne brident pas le joueur :
-
-- **Une touche maintenue ne vaut qu'un déplacement.** L'auto-repeat du système émet ~25-30 `keydown`/s, bien au-delà de ce qu'un humain martèle (~10-14/s) : le compter reviendrait à récompenser le joueur qui ne fait rien plus que celui qui joue vite. Le client ignore donc les événements `repeat` (voir `front/src/composables/useKeyboardControls.ts`).
-- **Un plancher serveur de 50 ms** (20 actions/s), au-dessus de la vitesse humaine, pour écarter un client scripté (voir `back/src/room.ts`). C'est une protection anti-triche, jamais une règle de jeu.
-
-Les vrais ralentissements viennent (viendront) des **cases à effet** : le sable relève cet intervalle minimum pour le joueur qui s'y trouve — c'est là, et seulement là, que spammer ne sert plus à rien.
+- Le **serveur** impose le rythme (`STEP_MS`), un client modifié n'y échappe pas. Tutoriel et mode libre suivent le
+  même (`front/src/lib/stepPacer.ts`).
+- Un appui pendant la glissade est **gardé** et part dès qu'elle finit ; seul le dernier compte. Il est oublié si le
+  canard est renvoyé à sa base.
+- Une touche maintenue ne vaut qu'un déplacement (`useKeyboardControls.ts`).
+- Deux directions enfoncées ensemble ne font qu'un pas (`front/src/lib/chordGuard.ts`).
+- Les bots restent sous ce rythme, de 500 ms (débutant) à 190 ms (impossible).
 
 ## Marquer des points
 
@@ -148,7 +151,7 @@ Tout cela reste compatible avec un moteur de grille — pas besoin de physique c
 
 ## Modes de jeu
 
-**La V1 en propose trois : Duel, FFA 3 et FFA 4.** Les règles sont exactement les mêmes dans les trois — seul le **nombre de joueurs** change, donc le nombre de bases à atteindre et à défendre. C'est ce nombre qui décide de la carte jouée : le serveur choisit une carte officielle ayant exactement autant de bases (voir `back/src/officialMaps.ts`), et complète avec des bots tant qu'il manque des joueurs. Les modes ci-dessous qui ne sont pas dans cette liste (2v2, partie privée) ne sont pas encore proposés dans l'interface.
+**La V1 en propose deux : Duel et FFA 4.** Pas de partie à trois : les plateaux ont quatre côtés, un joueur serait mieux placé que les autres. Les règles sont exactement les mêmes dans les deux — seul le **nombre de joueurs** change, donc le nombre de bases à atteindre et à défendre. C'est ce nombre qui décide de la carte jouée : le serveur choisit une carte officielle ayant exactement autant de bases (voir `back/src/officialMaps.ts`), et complète avec des bots tant qu'il manque des joueurs. Les modes ci-dessous qui ne sont pas dans cette liste (2v2, partie privée) ne sont pas encore proposés dans l'interface.
 
 ### Duel (2 joueurs)
 
@@ -167,18 +170,6 @@ A B ------ C D
 
 4 joueurs, 2 équipes de 2. Une seule base et un seul score par équipe : entrer dans la base adverse (avec n'importe quel canard de l'équipe) rapporte un point à toute l'équipe. Premier à **10 points** gagne. Demande de la coordination avec son coéquipier plutôt qu'un simple face-à-face.
 
-### FFA 3 joueurs
-
-```
-      A
-
-           C
-
-      B
-```
-
-Chaque joueur possède sa propre base et son propre spawn. Entrer sur une base adverse rapporte **+1 point**, puis retour au spawn.
-
 ### FFA 4 joueurs
 
 ```
@@ -188,7 +179,7 @@ A       B
 C       D
 ```
 
-Même principe que le FFA 3 joueurs, avec 4 bases/spawns répartis sur la carte (très proche de l'esprit Habbo).
+Chaque joueur possède sa propre base et son propre spawn, répartis sur les quatre côtés de la carte (très proche de l'esprit Habbo). Entrer sur une base adverse rapporte des points, puis retour au spawn.
 
 ### Mode privé
 

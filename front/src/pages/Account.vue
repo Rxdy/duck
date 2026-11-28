@@ -1,33 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useAuthStore } from "../store/authStore.js";
-import MatchHistory from "../components/organisms/MatchHistory.vue";
-import { fetchAccountProfile, fetchMatchHistory, type AccountProfile } from "../lib/accountApi.js";
-import type { MatchRecap } from "../lib/matchHistory.js";
-import { winRatioPercent } from "../lib/stats.js";
+import { fetchAccountProfile, type AccountProfile } from "../lib/accountApi.js";
+
+// Mon compte : les informations du compte, rien d'autre. Statistiques et historique sont dans
+// « Mes parties » (pages/MyGames.vue).
 
 const auth = useAuthStore();
 const profile = ref<AccountProfile | null>(null);
-const matches = ref<MatchRecap[]>([]);
 const loading = ref(true);
 
 onMounted(async () => {
   if (auth.session) {
-    // Les deux requêtes en parallèle : l'historique ne dépend pas du profil,
-    // les enchaîner doublerait l'attente avant le premier affichage.
-    const [loaded, history] = await Promise.all([
-      fetchAccountProfile(auth.session.token),
-      fetchMatchHistory(auth.session.token),
-    ]);
-    profile.value = loaded ?? null;
-    matches.value = history;
+    profile.value = (await fetchAccountProfile(auth.session.token)) ?? null;
   }
   loading.value = false;
 });
-
-const ratio = computed(() =>
-  profile.value ? winRatioPercent(profile.value.stats.played, profile.value.stats.won) : 0,
-);
 </script>
 
 <template>
@@ -48,37 +36,15 @@ const ratio = computed(() =>
         <h2 class="text-sm font-semibold text-ink/70">Informations</h2>
         <p class="text-sm">
           <span class="text-ink/50">Pseudo</span> ·
-          <span class="font-semibold">{{ profile.username }}</span>
+          <span class="font-semibold">{{ profile.username }}</span
+          ><span class="font-mono text-ink/60">#{{ profile.tag }}</span>
         </p>
         <p class="text-sm"><span class="text-ink/50">Email</span> · {{ profile.email }}</p>
+        <p class="text-xs text-ink/50">
+          Tes parties et tes statistiques sont dans
+          <RouterLink to="/compte/parties" class="text-cyan-400">Mes parties</RouterLink>.
+        </p>
       </section>
-
-      <section class="flex flex-col gap-3 rounded-xl bg-surface p-4">
-        <h2 class="text-sm font-semibold text-ink/70">Statistiques</h2>
-        <div class="grid grid-cols-3 gap-2 text-center">
-          <div>
-            <p class="text-2xl font-bold">{{ profile.stats.played }}</p>
-            <p class="text-xs text-ink/50">Parties jouées</p>
-          </div>
-          <div>
-            <p class="text-2xl font-bold">{{ profile.stats.won }}</p>
-            <p class="text-xs text-ink/50">Victoires</p>
-          </div>
-          <div>
-            <p class="text-2xl font-bold">{{ ratio }}%</p>
-            <p class="text-xs text-ink/50">Taux de victoire</p>
-          </div>
-        </div>
-      </section>
-
-      <MatchHistory :matches="matches" />
-
-      <RouterLink
-        to="/canard"
-        class="rounded-xl bg-surface p-4 text-sm font-semibold text-ink/70 active:bg-ink/10"
-      >
-        Mes skins →
-      </RouterLink>
     </template>
 
     <p v-else class="text-ink/60">Impossible de charger ton compte pour le moment.</p>

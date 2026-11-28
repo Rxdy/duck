@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-protected_branches=("main" "dev")
+protected_branches=("main" "staging" "dev")
 current_branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
 
 for branch in "${protected_branches[@]}"; do

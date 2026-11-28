@@ -1,6 +1,19 @@
 import { isBotLevel } from "./bots.js";
 import type { ClientMessage, Direction, JoinMessage, JoinTestMessage } from "./protocol.js";
 import { isGameMode } from "./shared.js";
+import type { LobbyAction } from "./protocol.js";
+
+const LOBBY_ACTIONS: LobbyAction["kind"][] = [
+  "addTeam",
+  "removeTeam",
+  "add",
+  "remove",
+  "bot",
+  "open",
+  "team",
+  "solo",
+  "level",
+];
 
 /** Même principe que TILE_VALUES dans mapWire.ts : la liste fait foi à l'exécution. */
 const DIRECTION_VALUES = new Set<string>(["UP", "DOWN", "LEFT", "RIGHT"]);
@@ -54,7 +67,12 @@ function parseJoinTest(value: Record<string, unknown>): JoinTestMessage | null {
   if (width === undefined || height === undefined) return null;
   if (!Array.isArray(map.tiles) || !Array.isArray(map.spawns)) return null;
 
-  return { type: "JOIN_TEST", map: { width, height, tiles: map.tiles, spawns: map.spawns } };
+  const join: JoinTestMessage = {
+    type: "JOIN_TEST",
+    map: { width, height, tiles: map.tiles, spawns: map.spawns },
+  };
+  if (typeof value.token === "string") join.token = value.token;
+  return join;
 }
 
 /**
@@ -91,6 +109,26 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return parseJoin(value);
     case "JOIN_TEST":
       return parseJoinTest(value);
+    case "LOBBY_CREATE":
+      return typeof value.token === "string" ? { type: "LOBBY_CREATE", token: value.token } : null;
+    case "LOBBY_JOIN":
+      return typeof value.token === "string" && typeof value.code === "string"
+        ? { type: "LOBBY_JOIN", token: value.token, code: value.code }
+        : null;
+    case "LOBBY_ARRANGE":
+      return LOBBY_ACTIONS.includes(value.kind as LobbyAction["kind"])
+        ? {
+            type: "LOBBY_ARRANGE",
+            kind: value.kind as LobbyAction["kind"],
+            index: asFiniteNumber(value.index),
+            team: asFiniteNumber(value.team),
+            level: isBotLevel(value.level) ? value.level : undefined,
+          }
+        : null;
+    case "LOBBY_INVITE":
+      return typeof value.tag === "string" ? { type: "LOBBY_INVITE", tag: value.tag } : null;
+    case "LOBBY_START":
+      return { type: "LOBBY_START" };
     default:
       return null;
   }

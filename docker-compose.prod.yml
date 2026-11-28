@@ -1,4 +1,5 @@
-# Production sur le Raspberry Pi : les images sont construites par la CI (images.yml) et tirées depuis GHCR, rien n'est
+# Production sur le Raspberry Pi : les images sont construites à la fusion dans dev (build.yml), promues jusqu'à main
+# (promote.yml, étiquette « latest ») et tirées depuis GHCR, rien n'est
 # compilé sur le Pi. Traefik (dépôt infra) découvre les labels tout seul : le DNS *.rxdy.fr pointe déjà sur le Pi, le
 # certificat HTTPS est automatique.
 #
@@ -45,6 +46,11 @@ services:
       PORT: "8080"
       DATABASE_URL: postgres://duck:${POSTGRES_PASSWORD:?Définir POSTGRES_PASSWORD dans .env}@db:5432/duck
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://duck.rxdy.fr}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      # Envoi des e-mails (liens de mot de passe). Vide : ces fonctions sont masquées dans le jeu.
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-Duck <ne-pas-repondre@duck.rxdy.fr>}
+      APP_URL: ${APP_URL:-https://duck.rxdy.fr}
     labels:
       # Watchtower (mode --label-enable) met l'image à jour quand un nouveau « latest » est publié.
       - com.centurylinklabs.watchtower.enable=true
