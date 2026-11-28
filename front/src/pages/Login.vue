@@ -3,9 +3,13 @@ import GoogleSignIn from "../components/molecules/GoogleSignIn.vue";
 import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { useAuthStore } from "../store/authStore.js";
+import { fetchMailEnabled } from "../lib/authApi.js";
 
 const router = useRouter();
 const auth = useAuthStore();
+// « Mot de passe oublié » seulement si le serveur sait envoyer le lien.
+const mail = ref(false);
+void fetchMailEnabled().then((enabled) => (mail.value = enabled));
 
 const email = ref("");
 const password = ref("");
@@ -50,6 +54,9 @@ async function handleSubmit() {
         class="rounded-lg border border-ink/10 bg-ink/10 px-3 py-2 text-sm text-ink placeholder:text-ink/40"
       />
 
+      <RouterLink v-if="mail" to="/mot-de-passe-oublie" class="self-end text-xs text-cyan-400"
+        >Mot de passe oublié ?</RouterLink
+      >
       <p v-if="error" class="text-center text-xs text-amber-400">{{ error }}</p>
 
       <button

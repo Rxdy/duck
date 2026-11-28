@@ -9,6 +9,13 @@ import type { GameMode } from "./shared.js";
  */
 export const WAIT_FOR_HUMANS_MS = 10_000;
 
+/**
+ * Attente quand personne d'autre ne peut rejoindre (aucun joueur connecté hors d'une partie lancée,
+ * voir index.ts) : les bots pourraient arriver tout de suite, mais une salle remplie à l'instant se
+ * lit comme une fausse recherche. Trois secondes laissent voir les places se remplir.
+ */
+export const WAIT_WHEN_ALONE_MS = 3_000;
+
 /** Salle qui réunit encore ses joueurs, avec le délai armé qui la fera partir. */
 interface PendingRoom {
   room: GameRoom;
@@ -58,18 +65,24 @@ export class Matchmaker {
 
   /**
    * Met une salle neuve en attente et arme son départ. `fill` sera appelé
-   * juste avant, pour compléter les places vides.
+   * juste avant, pour compléter les places vides. `waitMs` remplace l'attente
+   * par défaut (plus courte quand personne d'autre ne peut venir).
    */
-  hold(mode: GameMode, room: GameRoom, fill: () => Promise<void>): void {
+  hold(
+    mode: GameMode,
+    room: GameRoom,
+    fill: () => Promise<void>,
+    waitMs: number = this.waitMs,
+  ): void {
     const timer = setTimeout(() => {
       this.start(mode);
-    }, this.waitMs);
+    }, waitMs);
     // Un délai en attente ne doit pas à lui seul empêcher le process de
     // s'arrêter (arrêt propre, tests) : la partie n'a pas encore commencé,
     // elle ne vaut pas la peine qu'on retienne le serveur pour elle.
     timer.unref?.();
     this.pending.set(mode, { room, timer, fill });
-    room.openForWaiting(Date.now() + this.waitMs);
+    room.openForWaiting(Date.now() + waitMs);
   }
 
   /**

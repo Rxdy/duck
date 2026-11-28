@@ -47,6 +47,13 @@ export const accounts = pgTable("accounts", {
   // partie. Démarre à zéro (db/init/08-starting-rating.sql) : un nouveau
   // joueur ne peut rien perdre tant qu'il n'a rien gagné.
   rating: integer("rating").notNull().default(0),
+  // Classement du Coloriage (db/init/20-paint-rating.sql), à part de celui des bases. NULL pour
+  // un bot pas encore calibré (voir botAccounts.ts#calibratePaintRatings).
+  paintRating: integer("paint_rating").default(0),
+  // Parties classées jouées au Coloriage : les premières placent le joueur (voir rating.ts).
+  paintGames: integer("paint_games").notNull().default(0),
+  // Victoires d'affilée au Coloriage (voir rating.ts#streakBoost).
+  paintStreak: integer("paint_streak").notNull().default(0),
   // "human" ou "bot" (voir back/src/botAccounts.ts). Jamais transmis au
   // client : un joueur ne doit pas pouvoir dire, en regardant l'interface,
   // s'il affronte un humain. Reflète db/init/07-bot-accounts.sql.
@@ -72,6 +79,17 @@ export const sessions = pgTable("sessions", {
     .notNull()
     .references(() => accounts.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Liens temporaires de mot de passe (db/init/21-password-resets.sql, voir passwordReset.ts). */
+export const passwordResets = pgTable("password_resets", {
+  tokenHash: text("token_hash").primaryKey(),
+  accountId: uuid("account_id")
+    .notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
 });
 
 /**

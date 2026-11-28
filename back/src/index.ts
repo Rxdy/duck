@@ -48,15 +48,31 @@ import {
 } from "./maps.js";
 import {
   applyMatchRatings,
-  getRatingForAnonId,
+  getMatchmakingRating,
   listRankingFor,
   STARTING_RATING,
 } from "./rating.js";
-import { ensureBotPopulation, pickBotOpponents } from "./botAccounts.js";
+import { botUsernames, ensureBotPopulation, pickBotOpponents } from "./botAccounts.js";
 import { awardChest, listChests, openChest, startUnlock } from "./chests.js";
-import { DEFAULT_GAME_MODE, isGameMode, playerCountFor, type GameMode } from "./shared.js";
+import {
+  DEFAULT_GAME_MODE,
+  isGameMode,
+  isModeEnabled,
+  isPaintMode,
+  playerCountFor,
+  type GameMode,
+} from "./shared.js";
+import { generatePaintMap } from "./paintMaps.js";
+import { mailEnabled } from "./mail.js";
+import {
+  checkPasswordReset,
+  requestPasswordChange,
+  requestPasswordReset,
+  resetPassword,
+} from "./passwordReset.js";
+import { PAINT_DURATION_MS } from "./game-engine/index.js";
 import { BOT_LEVELS, DEFAULT_BOT_LEVEL, isBotLevel, type BotLevel } from "./bots.js";
-import { COUNTDOWN_MS, Matchmaker } from "./matchmaking.js";
+import { COUNTDOWN_MS, Matchmaker, WAIT_FOR_HUMANS_MS, WAIT_WHEN_ALONE_MS } from "./matchmaking.js";
 import { LobbyRegistry } from "./lobby.js";
 import {
   acceptFriend,
@@ -412,7 +428,10 @@ const httpServer = createServer((req, res) => {
   // figer au build : la même image sert ainsi tous les environnements.
   if (req.url === "/auth/config" && req.method === "GET") {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ googleClientId: GOOGLE_CLIENT_ID ?? null }));
+    // `mail` : l'envoi d'e-mails est configuré (SMTP_URL). Sans lui, le client cache ce qui en
+    // dépend (mot de passe oublié, changer de mot de passe) plutôt que d'annoncer un lien qui
+    // n'arrivera jamais.
+    res.end(JSON.stringify({ googleClientId: GOOGLE_CLIENT_ID ?? null, mail: mailEnabled() }));
     return;
   }
 
@@ -505,6 +524,67 @@ const httpServer = createServer((req, res) => {
         res.end();
       },
     );
+    return;
+  }
+
+  // Mot de passe par lien temporaire (voir passwordReset.ts). L'origine de la requête, déjà
+  // vérifiée plus haut, sert d'adresse du site si APP_URL n'est pas défini.
+  const site = typeof origin === "string" ? origin : undefined;
+  if (url.pathname === "/auth/password/forgot" && req.method === "POST") {
+    readJsonBody(req).then(
+      async (payload) => {
+        const { email } = payload as { email?: unknown };
+        if (typeof email !== "string") return sendJson(res, 400, {});
+        // Toujours la même réponse : on ne dit pas si l'adresse correspond à un compte.
+        await requestPasswordReset(email, site).catch((error: unknown) =>
+          console.error("Échec de l'envoi du lien de mot de passe :", error),
+        );
+        sendJson(res, 200, { sent: true });
+      },
+      () => sendJson(res, 400, {}),
+    );
+    return;
+  }
+  if (url.pathname === "/auth/password/check" && req.method === "GET") {
+    const token = url.searchParams.get("jeton") ?? "";
+    checkPasswordReset(token)
+      .then((valid) => sendJson(res, 200, { valid }))
+      .catch(() => sendJson(res, 500, {}));
+    return;
+  }
+  if (url.pathname === "/auth/password/reset" && req.method === "POST") {
+    readJsonBody(req).then(
+      async (payload) => {
+        const { token, password } = payload as { token?: unknown; password?: unknown };
+        if (typeof token !== "string" || typeof password !== "string")
+          return sendJson(res, 400, {});
+        try {
+          const result = await resetPassword(token, password);
+          if (result.outcome === "done") return sendJson(res, 200, result.session);
+          if (result.outcome === "weak") {
+            return sendJson(res, 400, {
+              error:
+                "Mot de passe pas assez sûr : rallonge-le, ou mêle majuscules, chiffres et symboles.",
+            });
+          }
+          sendJson(res, 410, {
+            error: "Ce lien a expiré ou a déjà servi. Demandes-en un nouveau.",
+          });
+        } catch (error) {
+          console.error("Échec du changement de mot de passe :", error);
+          sendJson(res, 500, {});
+        }
+      },
+      () => sendJson(res, 400, {}),
+    );
+    return;
+  }
+  if (url.pathname === "/me/password/request" && req.method === "POST") {
+    withAccount(req, res, async (accountId) => {
+      const sent = await requestPasswordChange(accountId, site);
+      if (sent) sendJson(res, 200, { sent: true });
+      else sendJson(res, 429, { error: "Trop de demandes : attends quelques minutes." });
+    });
     return;
   }
 
@@ -620,6 +700,24 @@ const matchmaker = new Matchmaker();
 // de partie en mode entraînement (JOIN_TEST), volontairement en pratique libre.
 const WIN_SCORE = 15;
 
+/**
+ * La carte d'une partie : une carte officielle à autant de bases que de joueurs, ou, en Coloriage,
+ * une carte générée à la surface du nombre de joueurs (voir paintMaps.ts).
+ */
+function mapForMode(mode: GameMode) {
+  const players = playerCountFor(mode);
+  return isPaintMode(mode) ? generatePaintMap(players) : pickRandomOfficialMap(players);
+}
+
+/** Ce qui finit la partie : 15 points, ou le chrono du Coloriage. */
+function rulesForMode(mode: GameMode) {
+  return isPaintMode(mode)
+    ? { winScore: undefined, paint: { durationMs: PAINT_DURATION_MS } }
+    : { winScore: WIN_SCORE, paint: undefined };
+}
+
+const MODE_DISABLED = "Ce mode n'est pas proposé pour le moment.";
+
 // Best-effort et non bloquant : la partie a déjà été annoncée aux joueurs
 // (voir GameRoom#checkForWinner) quand ce callback se déclenche, une base
 // indisponible ne doit jamais faire planter le serveur de jeu.
@@ -644,15 +742,28 @@ function recordMatchResult(result: MatchResult): Promise<void> {
  * et le niveau des adversaires artificiels doit rester celui qu'on lui avait
  * promis même si d'autres l'ont rejoint entre-temps.
  */
-async function fillWithBots(room: GameRoom, rating: number, botLevel: BotLevel): Promise<void> {
+/** Arrivée des bots et pause sur la salle pleine (voir fillWithBots) : de quoi voir la recherche aboutir. */
+const BOT_ARRIVAL_MS = 350;
+const FULL_ROOM_PAUSE_MS = 700;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function fillWithBots(
+  room: GameRoom,
+  rating: number,
+  botLevel: BotLevel,
+  mode: GameMode,
+): Promise<void> {
   const seats = room.freeSeats;
-  if (seats <= 0) return;
+  // Remplie d'humains : rien à compléter, mais la salle complète reste affichée un instant.
+  if (seats <= 0) return pause(FULL_ROOM_PAUSE_MS);
 
   // Adversaires artificiels choisis dans la population de bots (voir
   // botAccounts.ts) : ce sont de vrais comptes, avec pseudo et classement.
   // Rien dans l'interface ne les distingue d'un humain.
-  const opponents = await pickBotOpponents(rating, seats).catch(() => []);
+  const opponents = await pickBotOpponents(rating, seats, mode).catch(() => []);
   for (let i = 0; i < seats; i++) {
+    // Un par un : l'écran de recherche voit les places se remplir, comme pour des humains.
+    await pause(BOT_ARRIVAL_MS);
     const bot = opponents[i];
     if (bot) {
       // Le niveau de jeu vient du COMPTE du bot, pas de son classement (voir
@@ -665,6 +776,8 @@ async function fillWithBots(room: GameRoom, rating: number, botLevel: BotLevel):
       room.addBot(randomUUID(), `${BOT_LEVELS[botLevel].label} ${i + 1}`, botLevel);
     }
   }
+  // La salle complète reste affichée un instant avant le décompte.
+  await pause(FULL_ROOM_PAUSE_MS);
 }
 
 /**
@@ -718,22 +831,38 @@ async function resolvePlayer(
   };
 }
 
+/**
+ * Pour chaque connexion : peut-elle encore rejoindre une partie ? Oui tant qu'elle n'est pas dans
+ * une partie lancée (en recherche, en salon, ou tout juste connectée). Sert à savoir s'il vaut la
+ * peine d'attendre des humains (voir matchmaking.ts#WAIT_WHEN_ALONE_MS).
+ */
+const availability = new Map<string, () => boolean>();
+
+function someoneElseCanJoin(playerId: string): boolean {
+  for (const [id, free] of availability) if (id !== playerId && free()) return true;
+  return false;
+}
+
 /** La connexion de chaque joueur de salon apprend ainsi dans quelle salle il joue. */
 const roomEntries = new Map<string, { socket: WebSocket; enter: (room: GameRoom) => void }>();
 
-/** Lance la partie d'un salon : une salle sans enregistrement ni classement. */
-const lobbies = new LobbyRegistry(({ mode, players, bots, botLevel, onEnd }) => {
-  const official = pickRandomOfficialMap(playerCountFor(mode));
-  if (!official) return undefined;
+/**
+ * Lance la partie d'un salon : une salle sans enregistrement ni classement, au Coloriage, avec
+ * autant de places que le salon et ses équipes (voir lobby.ts). Chacun s'assoit dans l'ordre des
+ * places : c'est cet ordre qui donne son départ et son équipe à chacun.
+ */
+const lobbies = new LobbyRegistry(({ seats, onEnd }) => {
+  const teams = seats.map((seat) => seat.team);
+  const official = generatePaintMap(seats.length, undefined, teams);
   const id = `lobby-${randomUUID()}`;
   const room = new GameRoom(
     id,
     official.map,
     official.spawns,
-    WIN_SCORE,
+    undefined,
     {
       mapName: official.name,
-      mode,
+      mode: "coloriage",
       // Rien n'est enregistré. Différé d'un tour : le message de fin de partie
       // doit arriver avant la réouverture du salon.
       onEnd: () =>
@@ -742,22 +871,36 @@ const lobbies = new LobbyRegistry(({ mode, players, bots, botLevel, onEnd }) => 
           onEnd();
         }),
     },
-    official.spawns.length,
+    seats.length,
+    { durationMs: PAINT_DURATION_MS, teams },
   );
   rooms.set(id, room);
   // Tant que tout le monde n'est pas assis, personne ne joue et le décompte n'a pas commencé.
   room.openForWaiting(Date.now());
-  for (const player of players) {
-    const entry = roomEntries.get(player.playerId);
-    if (!entry) continue;
-    entry.enter(room);
-    // La carte d'abord : le client la pose avant le premier état.
-    player.send({ ...room.getMapMessage(), you: player.playerId });
-    room.join(player.playerId, player.username, entry.socket, undefined, player.outfit);
-  }
-  for (let i = 1; i <= bots; i++) {
-    room.addBot(randomUUID(), `${BOT_LEVELS[botLevel].label} ${i}`, botLevel);
-  }
+  // Des pseudos de joueurs, comme les bots des parties publiques, tirés au hasard à chaque partie.
+  const botNames = botUsernames(80).sort(() => Math.random() - 0.5);
+  seats.forEach((seat, index) => {
+    const entry = seat.player && roomEntries.get(seat.player.playerId);
+    if (seat.player && entry) {
+      entry.enter(room);
+      // La carte d'abord : le client la pose avant le premier état.
+      seat.player.send({ ...room.getMapMessage(), you: seat.player.playerId });
+      room.join(
+        seat.player.playerId,
+        seat.player.username,
+        entry.socket,
+        undefined,
+        seat.player.outfit,
+      );
+      return;
+    }
+    // Un bot, ou un joueur parti entre-temps : un bot tient sa place, pour garder l'ordre des départs.
+    room.addBot(
+      randomUUID(),
+      botNames[index] ?? `${BOT_LEVELS[seat.botLevel].label} ${index}`,
+      seat.botLevel,
+    );
+  });
   room.start(COUNTDOWN_MS);
   return {
     leave: (playerId) => {
@@ -771,6 +914,7 @@ wss.on("connection", (socket: WebSocket) => {
   const playerId = randomUUID();
   const send = (message: ServerMessage) => socket.send(JSON.stringify(message));
   roomEntries.set(playerId, { socket, enter: (room) => (currentRoom = room) });
+  availability.set(playerId, () => !currentRoom?.isStarted);
 
   /** Crée ou rejoint un salon : réservé aux comptes. */
   async function enterLobby(
@@ -792,7 +936,7 @@ wss.on("connection", (socket: WebSocket) => {
     };
     lobbyAccount = accountId;
     if (message.type === "LOBBY_CREATE") {
-      lobbies.create(player, message.mode);
+      lobbies.create(player);
       return;
     }
     const refusal = lobbies.join(player, message.code);
@@ -816,6 +960,10 @@ wss.on("connection", (socket: WebSocket) => {
       resolvePlayer(message.anonId, message.token)
         .then(async ({ signedIn, anonId, outfit, accountId }) => {
           const mode = isGameMode(message.mode) ? message.mode : DEFAULT_GAME_MODE;
+          if (!isModeEnabled(mode)) {
+            socket.send(JSON.stringify({ type: "ERROR", message: MODE_DISABLED }));
+            return;
+          }
           if (!isAllowed(mode, signedIn)) {
             const error: ServerMessage = { type: "ERROR", message: ACCOUNT_REQUIRED };
             socket.send(JSON.stringify(error));
@@ -841,9 +989,11 @@ wss.on("connection", (socket: WebSocket) => {
           const botLevel = isBotLevel(message.botLevel) ? message.botLevel : DEFAULT_BOT_LEVEL;
           // Le classement du joueur guide le choix des adversaires. Inconnu
           // (pas de compte) -> valeur de départ, donc des bots de niveau moyen.
-          const playerRating = await getRatingForAnonId(anonId).catch(() => STARTING_RATING);
+          const playerRating = await getMatchmakingRating(anonId, mode).catch(
+            () => STARTING_RATING,
+          );
           const playerCount = playerCountFor(mode);
-          const official = pickRandomOfficialMap(playerCount);
+          const official = mapForMode(mode);
 
           // Aucune carte à ce nombre de bases : on le DIT. Lancer la partie
           // sur une carte au mauvais format donnerait un mode qui ment
@@ -878,15 +1028,17 @@ wss.on("connection", (socket: WebSocket) => {
                 : { type: "CHEST", outcome: award.outcome };
             },
           };
+          const rules = rulesForMode(mode);
           const room = new GameRoom(
             currentRoomId,
             official.map,
             official.spawns,
-            WIN_SCORE,
+            rules.winScore,
             matchContext,
             // La carte a autant de bases que le mode a de joueurs : c'est elle
             // qui fixe le nombre de places, donc quand la salle est pleine.
             official.spawns.length,
+            rules.paint,
           );
           currentRoom = room;
           rooms.set(currentRoomId, room);
@@ -894,7 +1046,12 @@ wss.on("connection", (socket: WebSocket) => {
           // Mise en attente AVANT l'entrée du joueur : sans ça, le premier
           // arrivant reçoit un WAITING sans échéance, puis plus rien jusqu'au
           // départ — un compte à rebours qui commence à un chiffre inconnu.
-          matchmaker.hold(mode, room, () => fillWithBots(room, playerRating, botLevel));
+          matchmaker.hold(
+            mode,
+            room,
+            () => fillWithBots(room, playerRating, botLevel, mode),
+            someoneElseCanJoin(playerId) ? WAIT_FOR_HUMANS_MS : WAIT_WHEN_ALONE_MS,
+          );
           room.join(playerId, message.name, socket, anonId, outfit, accountId);
           socket.send(JSON.stringify({ ...room.getMapMessage(), you: playerId }));
           // Un mode à une seule place partirait immédiatement : il n'y a
@@ -929,7 +1086,7 @@ wss.on("connection", (socket: WebSocket) => {
       });
       return;
     }
-    if (message.type === "LOBBY_SETTINGS") return lobbies.configure(playerId, message);
+    if (message.type === "LOBBY_ARRANGE") return lobbies.arrange(playerId, message);
     if (message.type === "LOBBY_START") return lobbies.start(playerId);
     if (message.type === "LOBBY_INVITE") {
       if (!lobbyAccount) return;
@@ -990,6 +1147,7 @@ wss.on("connection", (socket: WebSocket) => {
 
   socket.on("close", () => {
     roomEntries.delete(playerId);
+    availability.delete(playerId);
     lobbies.leave(playerId);
     if (!currentRoom) return;
     currentRoom.leave(playerId);

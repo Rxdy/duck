@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { BufferGeometry, OrthographicCamera, Plane, Raycaster, Vector2, Vector3 } from "three";
 import { TresCanvas } from "@tresjs/core";
 import { mergeBoard } from "../../lib/boardGeometry.js";
+import { buildPaintGeometry, buildSpawnOutlines, type PaintSquare } from "../../lib/paintLayer.js";
 import { resolveScenery } from "../../lib/scenery.js";
 import { useDeviceType } from "../../composables/useDeviceType.js";
 import BoardScenery from "./BoardScenery.vue";
@@ -62,6 +63,9 @@ const props = withDefaults(
     followId?: string;
     // Case à rejoindre, mise en évidence (camp d'entraînement).
     marker?: { x: number; y: number };
+    // Coloriage : les cases peintes ou entamées (sans elles, pas de couche de peinture ni de
+    // teinte de territoire coupée).
+    paint?: PaintSquare[];
   }>(),
   { mode: "isometric", editable: false, closeUp: false },
 );
@@ -116,9 +120,11 @@ function burstDone(key: number) {
 
 const { isTouchDevice } = useDeviceType();
 // L'éditeur reste tactique : il faut y lire la grille. Une machine qui peine, en « auto », y revient aussi.
+// Le Coloriage aussi : la peinture EST le sol, une herbe dessous brouillerait les couleurs et les
+// hachures.
 const tooSlow = ref(false);
 const scenery = computed(() =>
-  props.editable || tooSlow.value
+  props.editable || tooSlow.value || props.paint !== undefined
     ? "tactique"
     : resolveScenery(settings.scenery, isTouchDevice.value),
 );
@@ -133,6 +139,7 @@ const renderTiles = computed(() =>
     tiles: props.tiles,
     bases: territoryBases.value,
     scenery: scenery.value,
+    territory: props.paint === undefined,
   }),
 );
 const grassTiles = computed(() =>
@@ -146,6 +153,35 @@ watch(renderTiles, (tiles) => {
   old.dispose();
 });
 onUnmounted(() => boardGeometry.value.dispose());
+
+// La peinture change à chaque pas : géométrie à part, légère, refaite à chaque changement.
+const paintGeometry = shallowRef<BufferGeometry | null>(null);
+watch(
+  () => props.paint,
+  (squares) => {
+    paintGeometry.value?.dispose();
+    paintGeometry.value = squares?.length ? buildPaintGeometry(squares) : null;
+  },
+  { immediate: true },
+);
+onUnmounted(() => paintGeometry.value?.dispose());
+
+// Coloriage : le liseré des départs, refait seulement si les départs ou leurs couleurs changent.
+const outlineKey = computed(() =>
+  props.paint === undefined
+    ? ""
+    : territoryBases.value.map((b) => `${b.x},${b.y},${b.color}`).join("|"),
+);
+const outlineGeometry = shallowRef<BufferGeometry | null>(null);
+watch(
+  outlineKey,
+  (key) => {
+    outlineGeometry.value?.dispose();
+    outlineGeometry.value = key ? buildSpawnOutlines(territoryBases.value) : null;
+  },
+  { immediate: true },
+);
+onUnmounted(() => outlineGeometry.value?.dispose());
 
 // Certains navigateurs/webviews ne peuvent créer aucun contexte WebGL : on le
 // vérifie avant de monter TresCanvas pour éviter un crash silencieux (voir
@@ -334,6 +370,14 @@ function endStroke(event: PointerEvent) {
       <TresDirectionalLight :position="SUN_POSITION" :intensity="1.3" />
 
       <TresMesh :geometry="boardGeometry">
+        <TresMeshStandardMaterial vertex-colors />
+      </TresMesh>
+
+      <TresMesh v-if="paintGeometry" :geometry="paintGeometry">
+        <TresMeshStandardMaterial vertex-colors />
+      </TresMesh>
+
+      <TresMesh v-if="outlineGeometry" :geometry="outlineGeometry">
         <TresMeshStandardMaterial vertex-colors />
       </TresMesh>
 

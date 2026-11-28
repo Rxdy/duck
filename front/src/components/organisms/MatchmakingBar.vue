@@ -3,12 +3,12 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { leaveMatch } from "../../lib/matchSession.js";
 import { useGameStore } from "../../store/gameStore.js";
+import { MODE_LABELS } from "../../lib/modes.js";
 
 /**
  * La recherche en cours, visible sur toutes les pages : on y suit la file, on en
  * sort, et la partie s'ouvre d'elle-même quand elle démarre.
  */
-const MODE_LABELS = { duel: "Duel", ffa4: "FFA 4 joueurs" } as const;
 
 const store = useGameStore();
 const route = useRoute();

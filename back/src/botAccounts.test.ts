@@ -5,6 +5,7 @@ import {
   BOT_ROLE,
   botUsernames,
   ensureBotPopulation,
+  isOldBotName,
   levelForRating,
   levelOf,
   pickBotOpponents,
@@ -40,12 +41,15 @@ describe("botUsernames", () => {
     expect(new Set(names).size).toBe(150);
   });
 
-  it("ne pioche jamais dans les prénoms ni les pseudos qu'un joueur voudrait", () => {
-    // Refuser "son" nom à quelqu'un qui s'inscrit, parce qu'un bot l'occupe,
-    // serait la pire première impression possible.
-    const interdits = ["rudy", "alex", "marie", "lucas", "sarah", "deeps", "duck", "admin"];
-    const names = botUsernames(200).map((n) => n.toLowerCase());
-    for (const interdit of interdits) expect(names).not.toContain(interdit);
+  it("donne des pseudos de joueurs ordinaires, jamais un nom réservé ni un ancien nom de canard", () => {
+    // Un bot doit se lire comme un joueur (décision du 28/11). Les pseudos ne sont pas uniques
+    // (chacun a son code), donc un prénom pris par un bot ne prive personne du sien.
+    const names = botUsernames(200);
+    expect(names.some((n) => n.toLowerCase().startsWith("lucas"))).toBe(true);
+    const lower = names.map((n) => n.toLowerCase());
+    for (const reserve of ["duck", "admin", "bot", "coincoin"])
+      expect(lower).not.toContain(reserve);
+    expect(names.some(isOldBotName)).toBe(false);
   });
 
   it("produit la même liste d'une exécution à l'autre", () => {
@@ -115,7 +119,17 @@ describe("planPopulation", () => {
     // compris), et ajouter « impossible » n'y changeait rien.
     const existing = Array.from({ length: 20 }, (_, i) => bot(SANS_SOMMET[i % 4]!));
 
-    expect(planPopulation(existing, 20)).toEqual(Array<BotLevel>(4).fill("impossible"));
+    // 20 bots sur 7 niveaux : 3 par niveau, 2 pour « impossible ». Manquent les trois niveaux absents.
+    expect([...planPopulation(existing, 20)].sort()).toEqual([
+      "apprenti",
+      "apprenti",
+      "apprenti",
+      "avance",
+      "avance",
+      "avance",
+      "impossible",
+      "impossible",
+    ]);
   });
 
   it("ne déclasse jamais un bot en surnombre pour tenir un total", () => {
@@ -125,7 +139,8 @@ describe("planPopulation", () => {
     const existing = Array.from({ length: 40 }, (_, i) => bot(SANS_SOMMET[i % 4]!));
     const plan = planPopulation(existing, 20);
 
-    expect(plan.every((level) => level === "impossible")).toBe(true);
+    // Seuls les niveaux absents sont créés ; les bots en surnombre restent à leur niveau.
+    expect(plan.every((level) => ["apprenti", "avance", "impossible"].includes(level))).toBe(true);
   });
 
   it("compte un bot sans niveau au niveau déduit de son classement", () => {
@@ -140,11 +155,13 @@ describe("planPopulation", () => {
   it("donne le reste de la division aux niveaux les plus faibles", () => {
     // C'est là que sont les joueurs, donc là où le matchmaking a besoin de
     // choix.
-    const quota = quotaPerLevel(12);
+    // 16 bots sur 7 niveaux : 2 chacun, et les 2 restants aux deux niveaux les plus faibles.
+    const quota = quotaPerLevel(16);
     expect(quota.debutant).toBe(3);
-    expect(quota.intermediaire).toBe(3);
+    expect(quota.apprenti).toBe(3);
+    expect(quota.intermediaire).toBe(2);
     expect(quota.impossible).toBe(2);
-    expect(Object.values(quota).reduce((a, b) => a + b, 0)).toBe(12);
+    expect(Object.values(quota).reduce((a, b) => a + b, 0)).toBe(16);
   });
 });
 
@@ -228,6 +245,26 @@ describe("pickBotOpponents", () => {
     expect(await pickBotOpponents(1000, 0)).toEqual([]);
   });
 
+  it("choisit les bots sur le classement du mode joué", async () => {
+    // Douze bots tout en haut du Coloriage mais au plancher des bases : seul le Coloriage les sert.
+    const peintres = Array.from({ length: 12 }, (_, i) => ({
+      username: `TestPeintre${i}`,
+      email: `testpeintre${i}@bots.invalid`,
+      passwordHash: `bot:peintre-${i}`,
+      anonId: `bot-test-peintre-${i}`,
+      rating: 1,
+      paintRating: 9500 + i,
+      role: BOT_ROLE,
+      level: "impossible",
+    }));
+    await db.insert(accounts).values(peintres).onConflictDoNothing();
+
+    const auColoriage = await pickBotOpponents(9500, 3, "coloriage");
+    for (const bot of auColoriage) expect(bot.rating, bot.username).toBeGreaterThanOrEqual(9500);
+    const auDuel = await pickBotOpponents(9500, 3, "duel");
+    for (const bot of auDuel) expect(bot.username.startsWith("TestPeintre")).toBe(false);
+  });
+
   it("sert le niveau du COMPTE, pas celui que suggère son classement", async () => {
     // Le correctif, vu du matchmaking. Ces bots sont classés tout en haut mais
     // restent des débutants : leur classement dit ce qu'ils ont réussi, leur
@@ -247,7 +284,7 @@ describe("pickBotOpponents", () => {
     }));
     await db.insert(accounts).values(grimpeurs).onConflictDoNothing();
 
-    const picked = await pickBotOpponents(9000, 3);
+    const picked = await pickBotOpponents(9000, 3, "duel");
     expect(picked.length).toBeGreaterThan(0);
     for (const bot of picked) {
       expect(bot.level, bot.username).toBe("debutant");

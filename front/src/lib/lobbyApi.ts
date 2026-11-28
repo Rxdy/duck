@@ -4,6 +4,8 @@ import { HTTP_URL } from "./serverUrl.js";
 export interface LobbyInvite {
   code: string;
   mode: GameMode;
+  /** Taille de chaque équipe (absente d'un serveur plus ancien). */
+  teamSizes?: number[];
   from: string;
 }
 

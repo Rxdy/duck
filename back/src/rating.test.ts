@@ -6,6 +6,8 @@ import { db } from "./db.js";
 import {
   applyMatchRatings,
   computeRatings,
+  streakBoost,
+  streakTarget,
   listRanking,
   listRankingFor,
   STARTING_RATING,
@@ -29,7 +31,8 @@ async function freshAccount(rating = STARTING_RATING): Promise<{ id: string; ano
   );
   const id = (await getAccountIdForToken(token))!;
   createdIds.push(id);
-  await db.update(accounts).set({ rating }).where(eq(accounts.id, id));
+  // Même valeur aux deux classements : chaque test dit lequel il fait bouger.
+  await db.update(accounts).set({ rating, paintRating: rating }).where(eq(accounts.id, id));
   return { id, anonId };
 }
 
@@ -194,6 +197,78 @@ describe("applyMatchRatings", () => {
 
     const [row] = await db.select().from(accounts).where(eq(accounts.id, solo.id));
     expect(row!.rating).toBe(STARTING_RATING);
+  });
+});
+
+describe("séries de victoires", () => {
+  it("multiplie le gain avec la série, jusqu'à un plafond", () => {
+    expect(streakBoost(0)).toBe(1);
+    expect(streakBoost(2)).toBe(3);
+    expect(streakBoost(50)).toBe(streakBoost(4));
+    const normal = computeRatings([
+      { rating: 0, score: 1 },
+      { rating: 0, score: 0, isBot: true },
+    ])[0]!;
+    const onFire = computeRatings([
+      { rating: 0, score: 1, boost: streakBoost(4) },
+      { rating: 0, score: 0, isBot: true },
+    ])[0]!;
+    expect(onFire).toBeGreaterThan(normal * 4);
+  });
+
+  it("cherche des adversaires plus forts tant que la série dure", () => {
+    expect(streakTarget(500, 0)).toBe(500);
+    expect(streakTarget(500, 2)).toBeGreaterThan(streakTarget(500, 1));
+    expect(streakTarget(500, 20)).toBe(streakTarget(500, 3));
+  });
+
+  it("ne change rien pour l'adversaire du joueur en série", () => {
+    const [, bot] = computeRatings([
+      { rating: 500, score: 1, boost: streakBoost(3) },
+      { rating: 500, score: 0, isBot: true },
+    ]);
+    const [, sameBot] = computeRatings([
+      { rating: 500, score: 1 },
+      { rating: 500, score: 0, isBot: true },
+    ]);
+    expect(bot).toBe(sameBot);
+  });
+
+  it("allonge la série du gagnant, remet celle du perdant à zéro", async () => {
+    const a = await freshAccount(100);
+    const b = await freshAccount(100);
+    await db.update(accounts).set({ paintStreak: 2 }).where(eq(accounts.id, b.id));
+    await applyMatchRatings({
+      ...match([
+        { anonId: a.anonId, score: 200 },
+        { anonId: b.anonId, score: 100 },
+      ]),
+      mode: "coloriage",
+    });
+    const [ra] = await db.select().from(accounts).where(eq(accounts.id, a.id));
+    const [rb] = await db.select().from(accounts).where(eq(accounts.id, b.id));
+    expect(ra!.paintStreak).toBe(1);
+    expect(ra!.paintGames).toBe(1);
+    expect(rb!.paintStreak).toBe(0);
+  });
+});
+
+describe("classement du Coloriage", () => {
+  it("ne fait bouger que le classement du Coloriage après une partie de Coloriage", async () => {
+    const gagnant = await freshAccount(800);
+    const perdant = await freshAccount(800);
+
+    await applyMatchRatings({
+      ...match([
+        { anonId: gagnant.anonId, score: 300 },
+        { anonId: perdant.anonId, score: 120 },
+      ]),
+      mode: "coloriage",
+    });
+
+    const [g] = await db.select().from(accounts).where(eq(accounts.id, gagnant.id));
+    expect(g!.paintRating).toBeGreaterThan(800);
+    expect(g!.rating).toBe(800);
   });
 });
 

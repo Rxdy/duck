@@ -136,6 +136,7 @@ function preview() {
     <div
       v-if="selected && !previewing"
       class="fixed inset-0 z-50 flex items-end justify-center bg-surface-deep/80"
+      style="padding-bottom: env(safe-area-inset-bottom)"
       role="dialog"
       aria-modal="true"
       :aria-label="`Actions pour la carte ${selected.name}`"

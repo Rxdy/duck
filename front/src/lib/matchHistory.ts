@@ -39,6 +39,8 @@ const MODE_LABELS: Record<string, string> = {
   // Mode retiré, gardé pour les parties déjà enregistrées.
   ffa3: "FFA 3 joueurs",
   ffa4: "FFA 4 joueurs",
+  coloriage: "Coloriage",
+  coloriage4: "Coloriage à 4",
 };
 
 /**

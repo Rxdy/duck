@@ -1,4 +1,4 @@
-/** Les pages rangées sous le profil : la même liste pour la page (téléphone) et le menu (ordinateur). */
+/** Les pages rangées sous le profil (pages/Profile.vue), sur téléphone comme sur ordinateur. */
 export interface ProfileEntry {
   to: string;
   label: string;
@@ -29,7 +29,7 @@ const ACCOUNT: ProfileSection[] = [
       {
         to: "/compte",
         label: "Mon compte",
-        description: "Informations et statistiques",
+        description: "Pseudo, code joueur, e-mail",
         icon: "ri-user-line",
       },
       {
@@ -37,6 +37,28 @@ const ACCOUNT: ProfileSection[] = [
         label: "Amis",
         description: "Ma liste et les demandes",
         icon: "ri-group-line",
+      },
+    ],
+  },
+  {
+    title: "Ma progression",
+    entries: [
+      {
+        to: "/compte/parties",
+        label: "Mes parties",
+        description: "Statistiques et historique",
+        icon: "ri-history-line",
+      },
+    ],
+  },
+  {
+    title: "Sécurité",
+    entries: [
+      {
+        to: "/compte/mot-de-passe",
+        label: "Mot de passe",
+        description: "Le changer par un lien envoyé par e-mail",
+        icon: "ri-lock-password-line",
       },
     ],
   },

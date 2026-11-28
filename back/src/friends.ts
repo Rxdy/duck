@@ -31,7 +31,11 @@ export async function findByCode(accountId: string, term: string): Promise<Frien
   if (!tag) return [];
 
   return db
-    .select({ username: accounts.username, tag: accounts.tag, rating: accounts.rating })
+    .select({
+      username: accounts.username,
+      tag: accounts.tag,
+      rating: sql<number>`coalesce(${accounts.paintRating}, 0)`,
+    })
     .from(accounts)
     .where(
       and(
@@ -129,7 +133,7 @@ export async function listFriends(accountId: string): Promise<FriendLists> {
     .select({
       username: accounts.username,
       tag: accounts.tag,
-      rating: accounts.rating,
+      rating: sql<number>`coalesce(${accounts.paintRating}, 0)`,
       status: friendships.status,
       requesterId: friendships.requesterId,
     })

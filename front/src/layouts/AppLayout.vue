@@ -10,6 +10,7 @@ import { useAuthStore } from "../store/authStore.js";
 import { useTutorialGift } from "../composables/useTutorialGift.js";
 import { useWardrobeStore } from "../store/wardrobeStore.js";
 import { useFriendsStore } from "../store/friendsStore.js";
+import { useGameStore } from "../store/gameStore.js";
 
 const auth = useAuthStore();
 const route = useRoute();
@@ -25,6 +26,23 @@ watch([() => auth.session?.token, gift], () => wardrobe.refresh(auth.session?.to
 watch([() => route.path, () => auth.session?.token], () => friends.refresh(auth.session?.token), {
   immediate: true,
 });
+// Pas d'en-tête sur l'écran de partie, recherche comprise : il prend toute la page. On en sort par
+// « Annuler » pendant la recherche, par l'écran de fin (Rejouer, Quitter) après la partie.
+const game = useGameStore();
+const playing = computed(() => route.name === "game" && game.queue !== null);
+// Les marges de sécurité du contenu des pages : sur les côtés (encoche en paysage), et en bas
+// (barre d'accueil) sauf quand le bandeau invité, en dessous, s'en charge. L'écran de partie
+// (recherche comprise) gère les siennes.
+const pageInsets = computed(() =>
+  route.name === "game"
+    ? undefined
+    : {
+        paddingLeft: "env(safe-area-inset-left)",
+        paddingRight: "env(safe-area-inset-right)",
+        paddingBottom:
+          !auth.isLoggedIn && invites.value ? undefined : "env(safe-area-inset-bottom)",
+      },
+);
 // Les écrans qui occupent toute la largeur avec un plateau se passent de décor.
 const decorated = computed(
   () =>
@@ -40,21 +58,25 @@ const invites = computed(
 </script>
 
 <template>
-  <div class="flex h-dvh w-dvw flex-col bg-surface-deep text-ink">
+  <!-- Le décor couvre TOUT l'écran, y compris sous l'heure, l'encoche et la barre d'accueil des
+       téléphones : pas de bande vide. Seul le contenu des pages s'écarte de ces zones (marges de
+       sécurité, env(safe-area-inset-*)). La partie, elle, règle ses marges elle-même : son plateau
+       va jusqu'aux bords, ses commandes non. -->
+  <div class="relative flex h-dvh w-dvw flex-col bg-surface-deep text-ink">
+    <!-- Un seul fond pour tous les menus : il ne change pas d'une page à l'autre. -->
+    <PageBackdrop v-if="decorated" />
     <AppHeader
+      v-if="!playing"
       :username="auth.session?.username"
       :friend-requests="friends.incoming.length"
       :outfit="wardrobe.outfit"
-      @logout="auth.logout()"
     />
 
     <MatchmakingBar />
     <InviteBar />
 
     <main class="relative min-h-0 flex-1">
-      <!-- Un seul fond pour tous les menus : il ne change pas d'une page à l'autre. -->
-      <PageBackdrop v-if="decorated" />
-      <div class="relative h-full">
+      <div class="relative h-full" :style="pageInsets">
         <RouterView />
       </div>
     </main>

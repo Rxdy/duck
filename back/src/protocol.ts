@@ -61,6 +61,28 @@ export interface StateMessage {
   // durée, l'horloge du navigateur n'étant pas celle du serveur.
   countdownMs?: number;
   players: PlayerState[];
+  // Coloriage : temps restant avant la fin de la partie (durée, même raison que countdownMs).
+  endsInMs?: number;
+}
+
+/**
+ * Une case du Coloriage (voir game-engine/paint.ts). `count` : passages de `by` (1 ou 2), 3 quand
+ * la case est acquise par `owner`, 0 quand elle redevient grise.
+ */
+export interface PaintCellWire {
+  x: number;
+  y: number;
+  owner?: PlayerId;
+  by?: PlayerId;
+  count: number;
+}
+
+/** Cases qui viennent de changer, envoyées juste avant le STATE du même pas. */
+export interface PaintMessage {
+  type: "PAINT";
+  cells: PaintCellWire[];
+  // Remplissage d'une zone fermée : la case d'où part la vague de couleur.
+  from?: { x: number; y: number };
 }
 
 /**
@@ -77,6 +99,8 @@ export interface MapMessage {
   width: number;
   height: number;
   tiles: string[][];
+  // Coloriage seulement : de quoi afficher le plateau peint et les pourcentages.
+  paint?: { durationMs: number; paintable: number; cells: PaintCellWire[] };
 }
 
 export interface ScoreMessage {
@@ -160,23 +184,55 @@ export interface WaitingMessage {
   startsInMs: number;
 }
 
+/**
+ * Réglage du salon, réservé à l'hôte (voir lobby.ts#arrange) : créer ou supprimer une équipe,
+ * y ajouter une place (`team`), retirer une place, y mettre un bot ou la libérer, la déplacer dans
+ * une équipe (`index`, `team`) ; et un raccourci, chacun pour soi.
+ */
+export interface LobbyAction {
+  kind: "addTeam" | "removeTeam" | "add" | "remove" | "bot" | "open" | "team" | "solo" | "level";
+  index?: number;
+  team?: number;
+  /** `level` : le niveau du bot de la place `index`. */
+  level?: BotLevel;
+}
+
 /** Tout ce qu'on fait dans un salon de partie personnalisée (voir lobby.ts). */
 export type LobbyMessage =
-  | { type: "LOBBY_CREATE"; token: string; mode: GameMode }
+  | { type: "LOBBY_CREATE"; token: string }
   | { type: "LOBBY_JOIN"; token: string; code: string }
-  | { type: "LOBBY_SETTINGS"; mode?: GameMode; bots?: number; botLevel?: BotLevel }
+  | ({ type: "LOBBY_ARRANGE" } & LobbyAction)
   | { type: "LOBBY_INVITE"; tag: string }
   | { type: "LOBBY_START" };
+
+export interface LobbySeatState {
+  player?: { username: string; tag: string };
+  bot: boolean;
+  /** Niveau du bot de la place (chacun le sien) et son nom affiché. */
+  botLevel: BotLevel;
+  botLabel: string;
+  /** Équipe de la place : aussi l'indice de sa couleur (shared.ts#PLAYER_COLORS). */
+  team: number;
+}
 
 export interface LobbyState {
   code: string;
   mode: GameMode;
+  /** Nombre de places, et ses limites. */
   capacity: number;
-  bots: number;
-  botLevel: BotLevel;
-  botLabel: string;
+  minSlots: number;
+  maxSlots: number;
+  /** Les équipes (sections), dans l'ordre ; une équipe peut être vide. */
+  teams: number[];
+  maxTeams: number;
+  /** Les places, dans l'ordre (l'ordre des départs en partie). */
+  seats: LobbySeatState[];
+  /** Code joueur de l'hôte : le premier joueur dans l'ordre des places. */
+  host: string;
+  /** Toutes les places prises et au moins deux équipes : l'hôte peut lancer. */
+  ready: boolean;
   playing: boolean;
-  /** Le premier est l'hôte. */
+  /** Les joueurs présents, dans l'ordre des places. */
   players: { username: string; tag: string }[];
   /** Codes des amis invités, pas encore entrés. */
   invited: string[];
@@ -189,6 +245,7 @@ export type ClientMessage =
   JoinMessage | MoveMessage | PingMessage | JoinTestMessage | LobbyMessage;
 export type ServerMessage =
   | StateMessage
+  | PaintMessage
   | ScoreMessage
   | EndMessage
   | ChestMessage

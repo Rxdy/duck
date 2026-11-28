@@ -2,23 +2,21 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import AppButton from "../components/atoms/AppButton.vue";
-import SegmentedChoice from "../components/atoms/SegmentedChoice.vue";
 import { parseLobbyCode } from "../lib/lobbyApi.js";
 import { enterLobby, leaveMatch, sendLobby } from "../lib/matchSession.js";
 import { useAuthStore } from "../store/authStore.js";
 import { useFriendsStore } from "../store/friendsStore.js";
 import { useLobbyStore } from "../store/lobbyStore.js";
-import type { BotLevel } from "../types.js";
-
-const MODES = [
-  { value: "duel", label: "Duel" },
-  { value: "ffa4", label: "FFA 4" },
-] as const;
+import type { BotLevel, LobbyAction, LobbySeatState } from "../types.js";
+import { TEAM_NAMES, teamFormat } from "../lib/teams.js";
+import { PLAYER_COLORS } from "../theme.js";
 
 const BOT_LEVELS: { value: BotLevel; label: string }[] = [
   { value: "debutant", label: "Débutant" },
+  { value: "apprenti", label: "Apprenti" },
   { value: "intermediaire", label: "Intermédiaire" },
   { value: "confirme", label: "Confirmé" },
+  { value: "avance", label: "Avancé" },
   { value: "expert", label: "Expert" },
   { value: "impossible", label: "Impossible" },
 ];
@@ -77,28 +75,85 @@ function leave() {
   void router.replace("/salon");
 }
 
-/** Une ligne par place : les joueurs, puis les bots, puis les places libres. */
-const seats = computed(() => {
-  const state = lobby.value;
-  if (!state) return [];
-  return Array.from({ length: state.capacity }, (_, i) => {
-    const player = state.players[i];
-    if (player) return { key: player.tag, player, bot: false };
-    const bot = i < state.players.length + state.bots;
-    return { key: `seat-${i}`, player: undefined, bot };
-  });
-});
+/** Réglage du salon, réservé à l'hôte (le serveur refuse le reste). */
+const arrange = (kind: LobbyAction["kind"], index?: number, team?: number) =>
+  sendLobby({ type: "LOBBY_ARRANGE", kind, index, team });
 
-const full = computed(
-  () => !!lobby.value && lobby.value.players.length + lobby.value.bots === lobby.value.capacity,
+const TEAMS = TEAM_NAMES.map((name, team) => ({ team, name, color: PLAYER_COLORS[team]! }));
+// Dans l'ordre des sections, sans les équipes vides : « 1v4 » quand Alpha est seule contre Beta.
+const format = computed(() => {
+  const state = lobby.value;
+  if (!state) return "";
+  const sizes = state.teams
+    .map((team) => state.seats.filter((seat) => seat.team === team).length)
+    .filter((size) => size > 0);
+  return teamFormat(sizes);
+});
+const filled = computed(() => !!lobby.value?.seats.every((s) => s.player || s.bot));
+const startLabel = computed(() =>
+  !filled.value
+    ? "Remplis toutes les places"
+    : lobby.value?.ready
+      ? "Lancer la partie"
+      : "Il faut au moins deux équipes",
 );
+/** Les sections : chaque équipe et ses places (avec leur indice dans le salon). */
+const sections = computed(() =>
+  (lobby.value?.teams ?? []).map((team) => ({
+    team,
+    name: TEAM_NAMES[team]!,
+    color: PLAYER_COLORS[team]!,
+    seats: lobby.value!.seats.flatMap((seat, index) =>
+      seat.team === team ? [{ seat, index }] : [],
+    ),
+  })),
+);
+const seatLabel = (seat: LobbySeatState) =>
+  seat.player ? seat.player.username : seat.bot ? `Bot ${seat.botLabel}` : "Place libre";
+
+/**
+ * Glisser une place d'une équipe à l'autre, à la souris comme au doigt : la poignée suit le
+ * pointeur, la section survolée s'éclaire, et lâcher dans une autre équipe y déplace la place.
+ */
+const drag = ref<{ index: number; label: string; x: number; y: number; over?: number } | null>(
+  null,
+);
+function sectionUnder(x: number, y: number): number | undefined {
+  const section = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-team-section]");
+  return section ? Number(section.dataset.teamSection) : undefined;
+}
+function startDrag(event: PointerEvent, index: number) {
+  if (!store.isHost) return;
+  event.preventDefault();
+  const seat = lobby.value!.seats[index]!;
+  drag.value = { index, label: seatLabel(seat), x: event.clientX, y: event.clientY };
+  const move = (e: PointerEvent) => {
+    if (!drag.value) return;
+    drag.value = {
+      ...drag.value,
+      x: e.clientX,
+      y: e.clientY,
+      over: sectionUnder(e.clientX, e.clientY),
+    };
+  };
+  const drop = (e: PointerEvent) => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", drop);
+    window.removeEventListener("pointercancel", drop);
+    const target = e.type === "pointerup" ? sectionUnder(e.clientX, e.clientY) : undefined;
+    if (target !== undefined && target !== lobby.value?.seats[index]?.team) {
+      arrange("team", index, target);
+    }
+    drag.value = null;
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", drop);
+  window.addEventListener("pointercancel", drop);
+}
 
 const invitable = computed(() =>
   friends.friends.filter((f) => !lobby.value?.players.some((p) => p.tag === f.tag)),
 );
-
-const addBots = (delta: number) =>
-  sendLobby({ type: "LOBBY_SETTINGS", bots: lobby.value!.bots + delta });
 </script>
 
 <template>
@@ -111,10 +166,11 @@ const addBots = (delta: number) =>
     <template v-if="!lobby">
       <h1 class="text-2xl font-bold">Partie personnalisée</h1>
       <p class="text-sm text-ink/70">
-        Joue avec qui tu veux, complète avec des bots. Le classement ne change pas.
+        Joue avec qui tu veux, jusqu'à 8, en équipes ou chacun pour soi, et complète avec des bots.
+        Le classement ne change pas.
       </p>
       <p v-if="routeCode && !store.notice" class="text-sm text-ink/50">Connexion au salon…</p>
-      <AppButton variant="primary" @click="enterLobby({ mode: 'duel' })">Créer un salon</AppButton>
+      <AppButton variant="primary" @click="enterLobby({ create: true })">Créer un salon</AppButton>
       <form class="flex gap-2" @submit.prevent="joinTyped">
         <input
           v-model="typed"
@@ -145,78 +201,172 @@ const addBots = (delta: number) =>
       </div>
 
       <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
-        <SegmentedChoice
-          v-if="store.isHost"
-          label="Mode"
-          :options="MODES"
-          :model-value="lobby.mode"
-          @update:model-value="sendLobby({ type: 'LOBBY_SETTINGS', mode: $event })"
-        />
-        <p v-else class="text-sm text-ink/70">
-          Mode : {{ MODES.find((m) => m.value === lobby!.mode)?.label }}
-        </p>
-
-        <ul class="flex flex-col gap-1">
-          <li
-            v-for="(seat, i) in seats"
-            :key="seat.key"
-            class="panel flex items-center gap-2 rounded-xl px-3 py-1.5 text-sm"
+        <!-- Le format se lit d'un coup d'œil. -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span class="text-ink/70">
+            Coloriage · <strong class="text-ink">{{ format }}</strong> · {{ lobby.capacity }}/{{
+              lobby.maxSlots
+            }}
+            places
+          </span>
+          <button
+            v-if="store.isHost"
+            type="button"
+            class="rounded-lg bg-ink/10 px-2.5 py-1.5 text-xs font-semibold"
+            @click="arrange('solo')"
           >
-            <template v-if="seat.player">
-              <span class="min-w-0 flex-1 truncate font-bold">
-                {{ seat.player.username
-                }}<span class="font-mono text-xs font-normal text-ink/50"
-                  >#{{ seat.player.tag }}</span
+            Chacun pour soi
+          </button>
+        </div>
+
+        <!-- Une section par équipe ; on y glisse les places. -->
+        <section
+          v-for="section in sections"
+          :key="section.team"
+          :data-team-section="section.team"
+          class="rounded-xl border p-1.5 transition-colors"
+          :class="
+            drag?.over === section.team && drag.over !== lobby.seats[drag.index]?.team
+              ? 'border-ink/40 bg-ink/10'
+              : 'border-ink/10'
+          "
+        >
+          <header class="flex items-center gap-2 px-1 pb-1">
+            <span
+              class="h-3 w-3 shrink-0 rounded-full"
+              :style="{ backgroundColor: section.color }"
+            />
+            <h2 class="flex-1 text-sm font-bold" :style="{ color: section.color }">
+              {{ section.name }}
+              <span class="font-normal text-ink/50">· {{ section.seats.length }}</span>
+            </h2>
+            <button
+              v-if="store.isHost && lobby.capacity < lobby.maxSlots"
+              type="button"
+              class="rounded-lg bg-ink/10 px-2 py-1 text-xs font-semibold"
+              :aria-label="`Ajouter une place dans ${section.name}`"
+              @click="arrange('add', undefined, section.team)"
+            >
+              <i class="ri-add-line" aria-hidden="true" /> Place
+            </button>
+            <button
+              v-if="store.isHost && lobby.teams.length > 1"
+              type="button"
+              class="rounded-lg px-1.5 py-1 text-base leading-none text-ink/50"
+              :aria-label="`Supprimer l'équipe ${section.name}`"
+              @click="arrange('removeTeam', undefined, section.team)"
+            >
+              <i class="ri-delete-bin-line" aria-hidden="true" />
+            </button>
+          </header>
+
+          <ul class="flex flex-col gap-1">
+            <li
+              v-for="{ seat, index } in section.seats"
+              :key="seat.player?.tag ?? `place-${index}`"
+              data-seat
+              class="panel flex items-center gap-2 rounded-lg px-1.5 py-1.5 text-sm"
+              :class="drag?.index === index ? 'opacity-40' : ''"
+            >
+              <span
+                v-if="store.isHost"
+                data-drag
+                class="flex h-7 w-6 shrink-0 cursor-grab touch-none items-center justify-center text-lg text-ink/40"
+                :aria-label="`Glisser ${seatLabel(seat)} vers une autre équipe`"
+                @pointerdown="startDrag($event, index)"
+              >
+                <i class="ri-draggable" aria-hidden="true" />
+              </span>
+
+              <template v-if="seat.player">
+                <span class="min-w-0 flex-1 truncate font-bold">
+                  {{ seat.player.username
+                  }}<span class="font-mono text-xs font-normal text-ink/50"
+                    >#{{ seat.player.tag }}</span
+                  >
+                </span>
+                <span class="shrink-0 text-xs text-ink/60">
+                  {{ seat.player.tag === lobby.host ? "Hôte" : "" }}
+                  {{ seat.player.tag === store.you ? "(toi)" : "" }}
+                </span>
+              </template>
+              <template v-else>
+                <!-- Un bot : son propre niveau, réglable ici. -->
+                <label
+                  v-if="seat.bot && store.isHost"
+                  class="flex min-w-0 flex-1 items-center gap-1.5"
                 >
-              </span>
-              <span class="shrink-0 text-xs text-ink/60">
-                {{ i === 0 ? "Hôte" : "" }} {{ seat.player.tag === store.you ? "(toi)" : "" }}
-              </span>
-            </template>
-            <template v-else-if="seat.bot">
-              <span class="flex-1">Bot {{ lobby.botLabel }}</span>
-              <button
-                v-if="store.isHost"
-                type="button"
-                class="px-2 text-xs font-semibold underline"
-                @click="addBots(-1)"
-              >
-                Retirer
-              </button>
-            </template>
-            <template v-else>
-              <span class="flex-1 text-ink/40">Place libre</span>
-              <button
-                v-if="store.isHost"
-                type="button"
-                class="px-2 text-xs font-semibold underline"
-                @click="addBots(1)"
-              >
-                Ajouter un bot
-              </button>
-            </template>
-          </li>
-        </ul>
+                  <span class="shrink-0">Bot</span>
+                  <select
+                    class="min-w-0 flex-1 rounded-lg border border-ink/15 bg-surface px-1.5 py-1 text-xs"
+                    :value="seat.botLevel"
+                    :aria-label="`Niveau du bot de la place ${index + 1}`"
+                    @change="
+                      sendLobby({
+                        type: 'LOBBY_ARRANGE',
+                        kind: 'level',
+                        index,
+                        level: ($event.target as HTMLSelectElement).value as BotLevel,
+                      })
+                    "
+                  >
+                    <option v-for="level in BOT_LEVELS" :key="level.value" :value="level.value">
+                      {{ level.label }}
+                    </option>
+                  </select>
+                </label>
+                <span v-else class="min-w-0 flex-1 truncate" :class="seat.bot ? '' : 'text-ink/40'">
+                  {{ seatLabel(seat) }}
+                </span>
+                <template v-if="store.isHost">
+                  <button
+                    type="button"
+                    class="shrink-0 rounded-lg bg-ink/10 px-2 py-1 text-xs font-semibold"
+                    @click="arrange(seat.bot ? 'open' : 'bot', index)"
+                  >
+                    {{ seat.bot ? "Libérer" : "Bot" }}
+                  </button>
+                  <button
+                    v-if="lobby.capacity > lobby.minSlots"
+                    type="button"
+                    class="shrink-0 rounded-lg px-1.5 py-1 text-base leading-none text-ink/50"
+                    :aria-label="`Supprimer la place ${index + 1}`"
+                    @click="arrange('remove', index)"
+                  >
+                    <i class="ri-close-line" aria-hidden="true" />
+                  </button>
+                </template>
+              </template>
 
-        <label v-if="store.isHost && lobby.bots" class="flex items-center justify-between text-sm">
-          <span class="text-ink/70">Niveau des bots</span>
-          <select
-            class="rounded-lg border border-ink/15 bg-surface px-2 py-1 text-sm"
-            :value="lobby.botLevel"
-            @change="
-              sendLobby({
-                type: 'LOBBY_SETTINGS',
-                botLevel: ($event.target as HTMLSelectElement).value as BotLevel,
-              })
-            "
-          >
-            <option v-for="level in BOT_LEVELS" :key="level.value" :value="level.value">
-              {{ level.label }}
-            </option>
-          </select>
-        </label>
+              <!-- Sans glisser (clavier, lecteur d'écran) : choisir l'équipe dans une liste. -->
+              <select
+                v-if="store.isHost && lobby.teams.length > 1"
+                class="sr-only focus:not-sr-only"
+                :value="seat.team"
+                :aria-label="`Équipe de ${seatLabel(seat)}`"
+                @change="arrange('team', index, Number(($event.target as HTMLSelectElement).value))"
+              >
+                <option v-for="team in lobby.teams" :key="team" :value="team">
+                  {{ TEAMS[team]!.name }}
+                </option>
+              </select>
+            </li>
+          </ul>
+          <p v-if="!section.seats.length" class="px-1 py-1 text-xs text-ink/40">
+            Glisse une place ici, ou ajoutes-en une.
+          </p>
+        </section>
 
-        <template v-if="lobby.players.length < lobby.capacity">
+        <button
+          v-if="store.isHost && lobby.teams.length < lobby.maxTeams"
+          type="button"
+          class="flex items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-ink/15 px-3 py-1.5 text-xs font-semibold text-ink/60"
+          @click="arrange('addTeam')"
+        >
+          <i class="ri-add-line" aria-hidden="true" /> Ajouter une équipe
+        </button>
+
+        <template v-if="lobby.seats.some((seat) => !seat.player)">
           <h2 class="text-sm font-bold text-ink/70">Inviter des amis</h2>
           <p v-if="!invitable.length" class="text-sm text-ink/50">
             <RouterLink v-if="!friends.friends.length" to="/amis" class="text-cyan-400">
@@ -249,15 +399,22 @@ const addBots = (delta: number) =>
           v-if="store.isHost"
           class="flex-1"
           variant="primary"
-          :disabled="!full || lobby.playing"
+          :disabled="!lobby.ready || lobby.playing"
           @click="sendLobby({ type: 'LOBBY_START' })"
         >
-          {{ full ? "Lancer la partie" : "Remplis toutes les places" }}
+          {{ startLabel }}
         </AppButton>
         <p v-else class="flex-1 self-center text-center text-sm text-ink/60">
           En attente de l'hôte…
         </p>
       </div>
     </template>
+    <div
+      v-if="drag"
+      class="panel pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-1/2 rounded-lg px-3 py-1.5 text-sm font-semibold shadow-xl"
+      :style="{ left: `${drag.x}px`, top: `${drag.y}px` }"
+    >
+      {{ drag.label }}
+    </div>
   </div>
 </template>

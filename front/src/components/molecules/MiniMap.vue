@@ -14,6 +14,8 @@ const props = defineProps<{
   meId?: string;
   /** Case à rejoindre (camp d'entraînement), visible même hors du gros plan. */
   marker?: { x: number; y: number };
+  /** Coloriage : cases acquises, à la couleur de leur propriétaire. Tout le partage d'un coup d'œil. */
+  painted?: { x: number; y: number; color: string }[];
 }>();
 
 // Aplatissement vertical de la vue isométrique de la caméra.
@@ -47,10 +49,17 @@ const outline = computed(() =>
 
 <template>
   <div
-    class="panel pointer-events-none absolute bottom-2 left-2 z-10 w-32 rounded-xl p-1.5 opacity-90 sm:w-44 short:w-28 corners:bottom-20 corners:left-3"
+    class="panel pointer-events-none absolute bottom-[calc(0.5rem+var(--hud-bottom,0px))] left-[calc(0.5rem+var(--hud-left,0px))] z-10 w-32 rounded-xl p-1.5 opacity-90 sm:w-44 short:w-28 corners:bottom-20 corners:left-3"
   >
     <svg :viewBox="viewBox" role="img" aria-label="Mini-carte" class="block w-full">
       <polygon :points="outline" class="fill-surface-deep" />
+      <polygon
+        v-for="cell in painted ?? []"
+        :key="`p${cell.x}-${cell.y}`"
+        :points="diamond(cell.x, cell.y)"
+        :fill="cell.color"
+        fill-opacity="0.75"
+      />
       <polygon
         v-for="wall in walls"
         :key="`${wall.x}-${wall.y}`"

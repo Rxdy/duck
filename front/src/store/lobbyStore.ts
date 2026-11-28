@@ -11,7 +11,7 @@ export const useLobbyStore = defineStore("lobby", {
     notice: "",
   }),
   getters: {
-    isHost: (state) => state.lobby?.players[0]?.tag === state.you,
+    isHost: (state) => !!state.lobby && state.lobby.host === state.you,
   },
   actions: {
     clear(notice = "") {

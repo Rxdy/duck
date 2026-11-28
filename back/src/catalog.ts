@@ -36,8 +36,10 @@ export function publicOutfit(value: unknown): string[] {
  */
 const BOT_PIECES: Record<BotLevel, readonly [number, number]> = {
   debutant: [1, 2],
+  apprenti: [1, 2],
   intermediaire: [1, 3],
   confirme: [2, 4],
+  avance: [2, 5],
   expert: [3, 5],
   impossible: [4, 5],
 };

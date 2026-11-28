@@ -20,7 +20,7 @@ export default defineConfig({
         name: "Duck",
         short_name: "Duck",
         description:
-          "Jeu multijoueur en ligne sur grille : rejoins la base adverse pour marquer des points.",
+          "Jeu multijoueur en ligne sur grille : colorie plus de terrain que les autres.",
         theme_color: "#0b1220",
         background_color: "#0b1220",
         display: "standalone",

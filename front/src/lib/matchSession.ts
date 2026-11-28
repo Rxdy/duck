@@ -75,7 +75,7 @@ export function resetGame(): void {
 }
 
 /** Ouvre un salon, ou rejoint celui de ce code. Quitte ce qu'on faisait avant. */
-export function enterLobby(entry: { mode: GameMode } | { code: string }): void {
+export function enterLobby(entry: { create: true } | { code: string }): void {
   const lobbyStore = useLobbyStore();
   const token = useAuthStore().session?.token;
   leaveMatch();
@@ -88,7 +88,7 @@ export function enterLobby(entry: { mode: GameMode } | { code: string }): void {
     send(
       "code" in entry
         ? { type: "LOBBY_JOIN", token, code: entry.code }
-        : { type: "LOBBY_CREATE", token, mode: entry.mode },
+        : { type: "LOBBY_CREATE", token },
     );
   });
 
@@ -137,6 +137,13 @@ function handleGameMessage(message: ServerMessage): void {
   if (message.type === "MAP") {
     store.setMap({ width: message.width, height: message.height, tiles: message.tiles });
     store.setPlayerId(message.you ?? null);
+    if (message.paint) store.setPaint(message.paint.paintable, message.paint.cells);
+  } else if (message.type === "PAINT") {
+    store.applyPaint(message.cells);
+    if (message.from) store.revealFill(message.cells, message.from, performance.now());
+    // Au Coloriage, le son marque une zone fermée d'un coup, pas chaque case : il sonnerait tous les
+    // trois pas.
+    if (message.cells.filter((c) => c.owner).length > 1) playScoreSfx(settings.sfxVolume);
   } else if (message.type === "ERROR") {
     store.setError(message.message);
   } else if (message.type === "END") {
@@ -154,10 +161,11 @@ function handleGameMessage(message: ServerMessage): void {
       playArcadeStartJingle(settings.musicVolume);
       startAmbientLoop(settings.musicVolume);
     }
+    if (message.endsInMs !== undefined) store.setEndsAt(Date.now() + message.endsInMs);
     // Comparé AVANT setPlayers pour détecter un score qui vient d'augmenter.
     const previous = new Map(store.players.map((p) => [p.id, p.score]));
     const scored = message.players.some((p) => p.score > (previous.get(p.id) ?? 0));
     store.setPlayers(message.players);
-    if (scored) playScoreSfx(settings.sfxVolume);
+    if (scored && !store.paint) playScoreSfx(settings.sfxVolume);
   }
 }

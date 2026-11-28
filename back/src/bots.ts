@@ -73,6 +73,22 @@ export const BOT_LEVELS = {
     sightRadius: 6,
     defends: false,
     rating: 200,
+    paintIntervalMs: 480,
+    paintFrame: 0,
+    paintErase: 0,
+    paintRating: 150,
+  },
+  apprenti: {
+    label: "Apprenti",
+    intervalMs: 450,
+    chaseChance: 0.95,
+    sightRadius: 7,
+    defends: false,
+    rating: 400,
+    paintIntervalMs: 420,
+    paintFrame: 0,
+    paintErase: 0,
+    paintRating: 450,
   },
   intermediaire: {
     label: "Intermédiaire",
@@ -81,6 +97,10 @@ export const BOT_LEVELS = {
     sightRadius: 8,
     defends: false,
     rating: 600,
+    paintIntervalMs: 370,
+    paintFrame: 0,
+    paintErase: 0,
+    paintRating: 750,
   },
   confirme: {
     label: "Confirmé",
@@ -89,6 +109,22 @@ export const BOT_LEVELS = {
     sightRadius: Infinity,
     defends: false,
     rating: 1000,
+    paintIntervalMs: 330,
+    paintFrame: 5,
+    paintErase: 0,
+    paintRating: 1050,
+  },
+  avance: {
+    label: "Avancé",
+    intervalMs: 240,
+    chaseChance: 1,
+    sightRadius: Infinity,
+    defends: false,
+    rating: 1200,
+    paintIntervalMs: 300,
+    paintFrame: 6,
+    paintErase: 2,
+    paintRating: 1350,
   },
   expert: {
     label: "Expert",
@@ -97,6 +133,10 @@ export const BOT_LEVELS = {
     sightRadius: Infinity,
     defends: true,
     rating: 1400,
+    paintIntervalMs: 270,
+    paintFrame: 7,
+    paintErase: 3,
+    paintRating: 1650,
   },
   // Le seul niveau qui gagne les face-à-face par la vitesse pure. Toucher se
   // décide à CELUI QUI BOUGE LE PREMIER (voir game-engine/game.ts#canTag) :
@@ -110,10 +150,26 @@ export const BOT_LEVELS = {
     sightRadius: Infinity,
     defends: true,
     rating: 1800,
+    paintIntervalMs: 250,
+    paintFrame: 9,
+    paintErase: 5,
+    paintRating: 1950,
   },
 } as const;
 
 export type BotLevel = keyof typeof BOT_LEVELS;
+
+/*
+ * Au Coloriage (voir paintBots.ts), la cadence est `paintIntervalMs`, plafonnée à 250 ms par pas
+ * (4 pas par seconde) : un humain ne tient pas plus vite, au téléphone encore moins, et un bot plus
+ * rapide gagnerait par la vitesse seule. La difficulté vient de deux leviers de stratégie :
+ * - `paintFrame` : côté maximal des cadres que le bot prévoit de fermer (0 : aucun, il colorie
+ *   seulement les cases voisines) ;
+ * - `paintErase` : distance jusqu'à laquelle il va couper un cadre adverse.
+ * `paintRating` est son classement de départ au Coloriage, mesuré par `npx tsx
+ * src/paintBots.bench.ts` (chaque niveau bat le précédent presque à tous les coups : écarts bornés
+ * à 300 points, soit 85 % de victoires attendues).
+ */
 
 export const DEFAULT_BOT_LEVEL: BotLevel = "intermediaire";
 

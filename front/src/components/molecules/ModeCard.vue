@@ -13,8 +13,10 @@ withDefaults(
     locked?: boolean;
     ducks?: string[];
     details?: { icon: string; text: string }[];
+    /** Le mode a des cartes à montrer (le Coloriage les génère à chaque partie). */
+    hasMaps?: boolean;
   }>(),
-  { ducks: () => [], details: () => [], locked: false },
+  { ducks: () => [], details: () => [], locked: false, hasMaps: true },
 );
 
 defineEmits<{ maps: []; rules: [] }>();
@@ -55,6 +57,7 @@ defineEmits<{ maps: []; rules: [] }>();
       <!-- Au-dessus du lien étiré, pour rester cliquables. -->
       <div class="relative z-10 flex gap-2">
         <button
+          v-if="hasMaps"
           type="button"
           class="rounded-lg border border-ink/15 bg-ink/10 px-3 py-1.5 text-xs font-semibold text-ink/80"
           @click="$emit('maps')"

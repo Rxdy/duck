@@ -14,6 +14,8 @@ export interface PlayerState {
   spawnX: number;
   spawnY: number;
   score: number;
+  // Coloriage en équipe (partie perso) : l'équipe du joueur, qui partage ses cases et son score.
+  team?: string;
   // Côté vers lequel le canard est tourné, même bloqué contre un mur.
   facing?: Direction;
   // Millisecondes d'intouchabilité restantes à la réception du message (voir
@@ -28,14 +30,15 @@ export interface PlayerState {
  * avec GAME_MODES dans back/src/shared.ts — front/ ne partage pas de code
  * avec back/ (voir docs/06-architecture-technique.md).
  */
-export type GameMode = "duel" | "ffa4";
+export type GameMode = "duel" | "ffa4" | "coloriage" | "coloriage4";
 
 /**
  * Niveaux de bots (voir back/src/bots.ts) : la cadence et la qualité de
  * décision montent ensemble. Réglable depuis l'URL pour essayer une partie
  * contre chacun (voir pages/Game.vue).
  */
-export type BotLevel = "debutant" | "intermediaire" | "confirme" | "expert" | "impossible";
+export type BotLevel =
+  "debutant" | "apprenti" | "intermediaire" | "confirme" | "avance" | "expert" | "impossible";
 
 export interface JoinMessage {
   type: "JOIN";
@@ -65,6 +68,24 @@ export interface StateMessage {
   // Temps restant du décompte de départ.
   countdownMs?: number;
   players: PlayerState[];
+  // Coloriage : temps restant avant la fin de la partie.
+  endsInMs?: number;
+}
+
+/** Une case du Coloriage (voir back/src/protocol.ts#PaintCellWire). `count` 0 : redevenue grise. */
+export interface PaintCellWire {
+  x: number;
+  y: number;
+  owner?: string;
+  by?: string;
+  count: number;
+}
+
+export interface PaintMessage {
+  type: "PAINT";
+  cells: PaintCellWire[];
+  // Remplissage d'une zone fermée : la case d'où part la vague de couleur.
+  from?: { x: number; y: number };
 }
 
 /**
@@ -80,6 +101,8 @@ export interface MapMessage {
   width: number;
   height: number;
   tiles: string[][];
+  // Coloriage seulement.
+  paint?: { durationMs: number; paintable: number; cells: PaintCellWire[] };
 }
 
 export interface ScoreMessage {
@@ -148,21 +171,48 @@ export interface WaitingMessage {
 
 /** Salons des parties personnalisées (voir back/src/protocol.ts). */
 export type LobbyMessage =
-  | { type: "LOBBY_CREATE"; token: string; mode: GameMode }
+  | { type: "LOBBY_CREATE"; token: string }
   | { type: "LOBBY_JOIN"; token: string; code: string }
-  | { type: "LOBBY_SETTINGS"; mode?: GameMode; bots?: number; botLevel?: BotLevel }
+  | ({ type: "LOBBY_ARRANGE" } & LobbyAction)
   | { type: "LOBBY_INVITE"; tag: string }
   | { type: "LOBBY_START" };
+
+/** Réglage d'une place du salon, réservé à l'hôte (voir back/src/lobby.ts#arrange). */
+export interface LobbyAction {
+  kind: "addTeam" | "removeTeam" | "add" | "remove" | "bot" | "open" | "team" | "solo" | "level";
+  index?: number;
+  team?: number;
+  /** `level` : le niveau du bot de la place `index`. */
+  level?: BotLevel;
+}
+
+export interface LobbySeatState {
+  player?: { username: string; tag: string };
+  bot: boolean;
+  /** Niveau du bot de la place (chacun le sien) et son nom affiché. */
+  botLevel: BotLevel;
+  botLabel: string;
+  /** Équipe de la place : aussi l'indice de sa couleur (theme.ts#PLAYER_COLORS). */
+  team: number;
+}
 
 export interface LobbyState {
   code: string;
   mode: GameMode;
   capacity: number;
-  bots: number;
-  botLevel: BotLevel;
-  botLabel: string;
+  minSlots: number;
+  maxSlots: number;
+  /** Les équipes (sections), dans l'ordre ; une équipe peut être vide. */
+  teams: number[];
+  maxTeams: number;
+  /** Les places, dans l'ordre (l'ordre des départs en partie). */
+  seats: LobbySeatState[];
+  /** Code joueur de l'hôte. */
+  host: string;
+  /** Toutes les places prises et au moins deux équipes. */
+  ready: boolean;
   playing: boolean;
-  /** Le premier est l'hôte. */
+  /** Les joueurs présents, dans l'ordre des places. */
   players: { username: string; tag: string }[];
   invited: string[];
 }
@@ -173,6 +223,7 @@ export type LobbyServerMessage =
 export type ClientMessage = JoinMessage | MoveMessage | JoinTestMessage | LobbyMessage;
 export type ServerMessage =
   | StateMessage
+  | PaintMessage
   | ScoreMessage
   | EndMessage
   | ChestMessage

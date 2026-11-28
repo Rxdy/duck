@@ -60,7 +60,27 @@ const router = createRouter({
         },
         { path: "inscription", name: "sign-up", component: () => import("./pages/SignUp.vue") },
         { path: "connexion", name: "login", component: () => import("./pages/Login.vue") },
+        {
+          path: "mot-de-passe-oublie",
+          name: "forgot-password",
+          component: () => import("./pages/ForgotPassword.vue"),
+        },
+        {
+          path: "mot-de-passe/nouveau",
+          name: "new-password",
+          component: () => import("./pages/NewPassword.vue"),
+        },
+        {
+          path: "compte/mot-de-passe",
+          name: "change-password",
+          component: () => import("./pages/ChangePassword.vue"),
+        },
         { path: "compte", name: "account", component: () => import("./pages/Account.vue") },
+        {
+          path: "compte/parties",
+          name: "my-games",
+          component: () => import("./pages/MyGames.vue"),
+        },
         {
           path: "canard",
           name: "duck-profile",

@@ -1,5 +1,10 @@
 import { defineStore } from "pinia";
-import { login as loginApi, loginGoogle, register as registerApi } from "../lib/authApi.js";
+import {
+  login as loginApi,
+  loginGoogle,
+  register as registerApi,
+  resetPassword as resetPasswordApi,
+} from "../lib/authApi.js";
 import { getOrCreateAnonId, renewAnonId } from "../lib/anonId.js";
 import { fetchAccountProfile } from "../lib/accountApi.js";
 import { clearSession, loadSession, persistSession, type Session } from "../lib/session.js";
@@ -37,6 +42,14 @@ export const useAuthStore = defineStore("auth", {
       if ("error" in result) return result.error;
       // Comme à l'inscription : l'identité anonyme a pu être revendiquée.
       renewAnonId();
+      this.session = result;
+      persistSession(result);
+      return undefined;
+    },
+    /** Nouveau mot de passe par le lien reçu : les autres sessions sont fermées, celle-ci s'ouvre. */
+    async resetPassword(jeton: string, password: string): Promise<string | undefined> {
+      const result = await resetPasswordApi(jeton, password);
+      if ("error" in result) return result.error;
       this.session = result;
       persistSession(result);
       return undefined;

@@ -12,7 +12,7 @@ const wardrobe = useWardrobeStore();
 // « Jouer » domine, les trois destinations courantes suivent. Le reste est dans le
 // menu du profil, en haut à droite.
 const menu = [
-  { to: "/jouer", label: "Jouer", desc: "Duel ou FFA 4 joueurs" },
+  { to: "/jouer", label: "Jouer", desc: "Coloriage à 2 ou à 4" },
   { to: "/entrainement", label: "Camp d'entraînement" },
   { to: "/creatif", label: "Créatif", account: true },
   { to: "/classement", label: "Classement" },
@@ -34,7 +34,7 @@ const menu = [
           :style="{ '--duck-glow': DUCK_GLOW[DUCK_IMAGES.rouge] }"
         />
         <h1 class="text-3xl font-bold tiny:text-2xl">Duck</h1>
-        <p class="text-sm text-ink/70">Rejoins la base adverse pour marquer.</p>
+        <p class="text-sm text-ink/70">Colorie plus de terrain que les autres.</p>
       </div>
 
       <div

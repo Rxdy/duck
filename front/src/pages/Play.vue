@@ -6,6 +6,8 @@ import ModalDialog from "../components/molecules/ModalDialog.vue";
 import RuleList from "../components/molecules/RuleList.vue";
 import { DUCK_IMAGES } from "../lib/ducks.js";
 import { isModeAllowed, signUpFor } from "../lib/access.js";
+import { isModeEnabled } from "../lib/modes.js";
+import { PAINT_RULES } from "../lib/rules.js";
 import { useAuthStore } from "../store/authStore.js";
 import type { GameMode } from "../types.js";
 import MapPreviewList from "../components/molecules/MapPreviewList.vue";
@@ -25,7 +27,26 @@ import MapPreviewList from "../components/molecules/MapPreviewList.vue";
 const auth = useAuthStore();
 const locked = (mode: string) => !isModeAllowed(mode as GameMode, auth.isLoggedIn);
 
-const modes = [
+// Duel et FFA sont mis de côté (voir lib/modes.ts) : gardés ici, mais plus affichés.
+const allModes = [
+  {
+    key: "coloriage",
+    label: "Coloriage",
+    desc: "1v1 : colorie plus de terrain que l'autre.",
+    players: 2,
+    ducks: [DUCK_IMAGES.rouge, DUCK_IMAGES.cyan],
+    focus: "Une carte à se partager",
+    paint: true,
+  },
+  {
+    key: "coloriage4",
+    label: "Coloriage à 4",
+    desc: "1v1v1v1 : chacun pour soi, la plus grande part gagne.",
+    players: 4,
+    ducks: [DUCK_IMAGES.rouge, DUCK_IMAGES.cyan, DUCK_IMAGES.jaune, DUCK_IMAGES.vert],
+    focus: "Une carte plus grande",
+    paint: true,
+  },
   {
     key: "duel",
     label: "Duel",
@@ -43,6 +64,7 @@ const modes = [
     focus: "Trois bases à attaquer",
   },
 ];
+const modes = allModes.filter((mode) => isModeEnabled(mode.key as GameMode));
 
 const officialMaps = ref<OfficialMap[]>([]);
 onMounted(async () => {
@@ -62,8 +84,9 @@ function details(mode: (typeof modes)[number]) {
   return [
     { icon: "ri-group-fill", text: `${mode.players} joueurs` },
     { icon: "ri-flag-fill", text: mode.focus },
-    { icon: "ri-trophy-fill", text: "15 points" },
-    ...(count > 0
+    { icon: "ri-trophy-fill", text: "paint" in mode ? "5 minutes" : "15 points" },
+    ...("paint" in mode ? [{ icon: "ri-map-2-fill", text: "Carte nouvelle à chaque partie" }] : []),
+    ...(count > 0 && !("paint" in mode)
       ? [{ icon: "ri-map-2-fill", text: `${count} carte${count > 1 ? "s" : ""}` }]
       : []),
   ];
@@ -112,6 +135,7 @@ const dialog = ref<{ kind: "maps" | "rules"; mode: (typeof modes)[number] } | nu
         :locked="locked(mode.key)"
         :ducks="mode.ducks"
         :details="details(mode)"
+        :has-maps="!('paint' in mode)"
         class="lg:min-h-64"
         @maps="dialog = { kind: 'maps', mode }"
         @rules="dialog = { kind: 'rules', mode }"
@@ -127,7 +151,7 @@ const dialog = ref<{ kind: "maps" | "rules"; mode: (typeof modes)[number] } | nu
         v-if="dialog.kind === 'maps'"
         :maps="mapsByMode.get(dialog.mode.players) ?? []"
       />
-      <RuleList v-else />
+      <RuleList v-else :rules="'paint' in dialog.mode ? PAINT_RULES : undefined" />
     </ModalDialog>
   </div>
 </template>

@@ -8,6 +8,9 @@ export interface Player {
   // Accessoires portés (voir back/src/wardrobe.ts) : vide pour un bot ou un
   // joueur non connecté, qui n'ont pas de garde-robe.
   outfit: string[];
+  // Coloriage en équipe (partie perso) : l'équipe pour laquelle il peint. Les coéquipiers
+  // partagent couleur, cases et score (voir paint.ts#painterOf). Absent : chacun pour soi.
+  team?: string;
   x: number;
   y: number;
   spawnX: number;

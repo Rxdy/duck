@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { fetchMailEnabled } from "../lib/authApi.js";
 import { useRouter } from "vue-router";
 import DuckPortrait from "../components/atoms/DuckPortrait.vue";
+import InstallSection from "../components/molecules/InstallSection.vue";
 import { DUCK_GLOW, DUCK_IMAGES } from "../lib/ducks.js";
 import { profileSections } from "../lib/profileMenu.js";
 import { useAuthStore } from "../store/authStore.js";
@@ -14,7 +16,17 @@ const friends = useFriendsStore();
 const wardrobe = useWardrobeStore();
 const router = useRouter();
 
-const sections = computed(() => profileSections(auth.isLoggedIn));
+// Ce qui passe par un e-mail (changer de mot de passe) n'apparaît que si le serveur sait l'envoyer.
+const mail = ref(false);
+void fetchMailEnabled().then((enabled) => (mail.value = enabled));
+const sections = computed(() =>
+  profileSections(auth.isLoggedIn)
+    .map((section) => ({
+      ...section,
+      entries: section.entries.filter((e) => mail.value || e.to !== "/compte/mot-de-passe"),
+    }))
+    .filter((section) => section.entries.length > 0),
+);
 
 function logout() {
   auth.logout();
@@ -40,6 +52,7 @@ function logout() {
       </div>
     </div>
 
+    <!-- Couché, les sections sur trois colonnes. -->
     <div class="flex flex-col gap-3 tiny:gap-1.5 short:grid short:grid-cols-3 short:gap-2">
       <section v-for="section in sections" :key="section.title">
         <h2 class="mb-1 text-xs font-bold uppercase tracking-wide text-ink/50">
@@ -68,6 +81,7 @@ function logout() {
           </li>
         </ul>
       </section>
+      <InstallSection />
     </div>
 
     <button

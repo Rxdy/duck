@@ -23,7 +23,7 @@ export function buildBoardTiles(width: number, height: number): BoardTile[] {
  * Couleurs du plateau. Le rendu 3D ne peut pas hériter des variables CSS : ses
  * couleurs partent dans des matériaux WebGL, pas dans du style.
  */
-const BOARD_PALETTE = {
+export const BOARD_PALETTE = {
   wall: "#6b7280",
   floorLight: "#38414f",
   floorDark: "#2e3643",
@@ -104,8 +104,13 @@ export function buildBoardMeshes(options: {
   /** Bases des joueurs : teintent le sol alentour. Vide -> aucun territoire. */
   bases?: TerritoryBase[];
   scenery?: Scenery;
+  /**
+   * Teinte du sol autour des bases. Coupée au Coloriage : la couleur du sol y dit à qui est la
+   * case, une teinte de territoire la ferait mentir. La case de départ garde sa couleur pleine.
+   */
+  territory?: boolean;
 }): BoardMesh[] {
-  const { width, height, tiles, bases = [], scenery = "tactique" } = options;
+  const { width, height, tiles, bases = [], scenery = "tactique", territory = true } = options;
   const overrides = new Map(tiles?.map((t) => [`${t.x},${t.y}`, t.kind]));
   const isWallAt = (x: number, y: number) => overrides.get(`${x},${y}`) === "wall";
 
@@ -121,13 +126,14 @@ export function buildBoardMeshes(options: {
     // couleur (mapEditor.ts#wireTileToKind) : la case exacte à toucher pour
     // marquer serait invisible sans ça. On la peint dans la couleur pleine du
     // joueur, comme le fait déjà l'éditeur pour ses tuiles « spawn-N ».
-    const exactBase = isNeutralFloor
-      ? bases.find((b) => b.x === tile.x && b.y === tile.y)
-      : undefined;
+    // Au Coloriage (territory = false), le départ reste du sol : il se colorie comme le reste et
+    // se repère à son liseré (voir paintLayer.ts#buildSpawnOutlines).
+    const exactBase =
+      isNeutralFloor && territory ? bases.find((b) => b.x === tile.x && b.y === tile.y) : undefined;
 
     const color = exactBase
       ? exactBase.color
-      : isNeutralFloor && bases.length > 0
+      : territory && isNeutralFloor && bases.length > 0
         ? applyTerritoryTint(baseColor, tile.x, tile.y, bases, isWallAt)
         : baseColor;
 

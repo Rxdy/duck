@@ -56,15 +56,29 @@ games-hub : `main` est à jour ; l'ancien travail local est gardé sur `sauvegar
 - **Fond des menus** : une seule image pour toutes les pages (composition « défaut » de la saison).
 - **Garde-robe** : confirmation avant de quitter avec une tenue modifiée (`useLeaveGuard`).
 
+## E-mails (depuis le 28/11)
+
+- Envoi par `back/src/mail.ts` (nodemailer 10.5.0), modèles dans `back/src/emails.ts` (HTML en tableaux,
+  styles en ligne, version texte). Variables : `SMTP_URL`, `MAIL_FROM`, `APP_URL` (voir `back/.env.example`).
+  Sans `SMTP_URL`, rien ne part : le lien est écrit dans le journal du serveur.
+- En développement : la boîte de test Mailpit du docker-compose (`docker compose up -d mail`), lecture sur
+  http://localhost:8035, envoi sur smtp://localhost:1035. Rien ne sort de la machine.
+- En production : il faut choisir un fournisseur d'envoi (SMTP) et renseigner `SMTP_URL` ; pas encore fait.
+- Mot de passe (#50, #51) : lien temporaire de 30 min, une seule fois, empreinte seule en base (migration 21),
+  3 demandes au plus par quart d'heure, toutes les sessions fermées après le changement (`passwordReset.ts`).
+
 ## Décisions de l'utilisateur à respecter
 
 - Les pages tiennent à l'écran sans défiler, sur tous les appareils (la collection de la garde-robe défile seule).
 - Interface sobre (« Ardoise ») : seuls les canards brillent un peu.
-- Profil : page en sections sur téléphone, menu déroulant seulement sur ordinateur ; la garde-robe s'atteint par là.
+- Profil : une page en sections, sur téléphone comme sur ordinateur (plus de menu déroulant, décision du 28/11) ; la garde-robe et l'installation de l'appli s'y trouvent.
 - Coffres (remplacent les pièces) : une victoire publique (1re place) donne un coffre Cuivre 75 % (5 min, 1
   accessoire), Argent 20 % (30 min, 3) ou Or 5 % (1 h, 5). 4 places, une ouverture à la fois, jamais deux fois le même
   accessoire, aucun argent réel (`docs/12-recompenses-accessoires.md`). Album de collection validé.
 - Coincoin (coach) garde une seule tenue.
+- Coloriage (28/11) : mode principal, Duel et FFA désactivés (gardés dans le code). Parties perso
+  réglables place par place (2 à 8, équipes libres). Bots : pseudos ordinaires, jamais « Manon ».
+  Détail : `docs/14-coloriage.md`.
 - Pop culture : clins d'œil originaux seulement, ni personnage, ni logo, ni nom protégé.
 
 ## À faire
@@ -90,4 +104,4 @@ Voir les issues GitHub (pages du profil, album, revisionnage des parties, etc.).
 Avant la mise en production : sauvegarder la base. Les migrations 14 à 19 sont additives, sauf la 15 qui retire
 l'unicité du pseudo (aucune donnée supprimée). 18 : galerie des cartes ; 19 : coffres.
 
-Règles des nouveaux modes : `docs/11-nouveaux-modes.md`.
+Règles des nouveaux modes : `docs/11-nouveaux-modes.md`. Coloriage (mode principal, Duel et FFA désactivés) : `docs/14-coloriage.md`.

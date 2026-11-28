@@ -26,15 +26,6 @@ function mountHeader(props: { username?: string; friendRequests?: number } = {})
 const destinations = (wrapper: ReturnType<typeof mountHeader>) =>
   wrapper.findAllComponents(RouterLink).map((link) => link.props("to"));
 
-/** Un ordinateur : grand écran et souris. Sans ça, on est sur téléphone. */
-function onDesktop() {
-  vi.stubGlobal("matchMedia", () => ({
-    matches: true,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  }));
-}
-
 describe("AppHeader", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -46,37 +37,15 @@ describe("AppHeader", () => {
     expect(wrapper.find("nav").exists()).toBe(false);
   });
 
-  it("sur ordinateur, déroule un menu avec tout ce qui n'est pas le jeu", async () => {
-    onDesktop();
+  it("mène à la page du profil sur ordinateur aussi, sans menu déroulant", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
     const wrapper = mountHeader({ username: "deeps" });
-    expect(destinations(wrapper)).toEqual(["/"]);
-
-    await wrapper.get("[data-profile]").trigger("click");
-
-    expect(destinations(wrapper)).toEqual([
-      "/",
-      "/canard",
-      "/compte",
-      "/amis",
-      "/options",
-      "/credits",
-    ]);
-    expect(wrapper.text()).toContain("Se déconnecter");
-  });
-
-  it("propose à un invité de s'inscrire ou se connecter, sans déconnexion", async () => {
-    onDesktop();
-    const wrapper = mountHeader();
-    await wrapper.get("[data-profile]").trigger("click");
-
-    expect(destinations(wrapper)).toEqual([
-      "/",
-      "/inscription",
-      "/connexion",
-      "/options",
-      "/credits",
-    ]);
-    expect(wrapper.text()).not.toContain("Se déconnecter");
+    expect(destinations(wrapper)).toEqual(["/", "/profil"]);
+    expect(wrapper.find("nav").exists()).toBe(false);
   });
 
   it("montre le canard en entier sur le bouton, avec le pseudo", () => {
@@ -90,15 +59,5 @@ describe("AppHeader", () => {
       "2",
     );
     expect(mountHeader({ username: "deeps" }).find("[data-badge]").exists()).toBe(false);
-  });
-
-  it("laisse la page décider quoi faire de la déconnexion", async () => {
-    onDesktop();
-    const wrapper = mountHeader({ username: "deeps" });
-    await wrapper.get("[data-profile]").trigger("click");
-    await wrapper.get("nav button").trigger("click");
-
-    expect(wrapper.emitted("logout")).toHaveLength(1);
-    expect(wrapper.find("nav").exists()).toBe(false);
   });
 });

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { BOT_LEVELS, isBotLevel, type BotLevel } from "./bots.js";
 import { db } from "./db.js";
 import { accounts } from "./schema.js";
 import { publicOutfit } from "./catalog.js";
+import { DEFAULT_GAME_MODE, isPaintMode, type GameMode } from "./shared.js";
 
 /**
  * Les bots sont des comptes à part entière : même table, même Elo, mêmes
@@ -24,12 +25,105 @@ export const BOT_ROLE = "bot";
 export const BOT_POPULATION = 120;
 
 /**
- * Vocabulaire des pseudos : canard, plateau, mouvement. **Aucun prénom, aucun
- * pseudo qu'un humain pourrait vouloir** — refuser "son" nom à quelqu'un qui
- * s'inscrit parce qu'un bot l'occupe serait la pire première impression
- * possible.
+ * Pseudos des bots : ceux de joueurs ordinaires, faits de prénoms courants et des variantes qu'on
+ * voit partout (chiffres, initiale, « du » et un département). Un bot doit se lire comme un joueur.
+ * Aucun conflit possible avec un humain : les pseudos ne sont pas uniques (db/init/15), chacun a
+ * son code (`tag`).
  */
-const NOUNS = [
+const FIRST_NAMES = [
+  "Lucas",
+  "Lea",
+  "Hugo",
+  "Emma",
+  "Louis",
+  "Chloe",
+  "Nathan",
+
+  "Theo",
+  "Camille",
+  "Enzo",
+  "Sarah",
+  "Mathis",
+  "Ines",
+  "Tom",
+  "Jade",
+  "Noah",
+  "Lina",
+  "Leo",
+  "Zoe",
+  "Jules",
+  "Clara",
+  "Raphael",
+  "Eva",
+  "Arthur",
+  "Lola",
+  "Gabriel",
+  "Alice",
+  "Adam",
+  "Lucie",
+  "Maxime",
+  "Julie",
+  "Kevin",
+  "Marine",
+  "Thomas",
+  "Laura",
+  "Antoine",
+  "Pauline",
+  "Nicolas",
+  "Oceane",
+  "Yanis",
+  "Amel",
+  "Karim",
+  "Sofia",
+  "Malo",
+  "Nina",
+  "Sacha",
+  "Elise",
+  "Robin",
+  "Margaux",
+];
+
+/** Une variante de pseudo par numéro, toujours la même pour un numéro donné. */
+function handle(name: string, n: number): string {
+  const lower = name.toLowerCase();
+  const digits = String(10 + ((n * 37 + 11) % 90));
+  const initial = "BCDFGLMNPRST"[(n * 7 + 3) % 12]!;
+  switch ((n * 5) % 6) {
+    case 0:
+      return name;
+    case 1:
+      return `${lower}${digits}`;
+    case 2:
+      return `${name}_${initial}`;
+    case 3:
+      return `${lower}du${digits}`;
+    case 4:
+      return `${lower}.${initial.toLowerCase()}`;
+    default:
+      return `${name}${digits}`;
+  }
+}
+
+/**
+ * Pseudos possibles, dans un ordre mélangé mais STABLE : deux exécutions produisent la même liste,
+ * donc relancer le serveur ne recrée pas une population entièrement différente.
+ */
+export function botUsernames(count: number): string[] {
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; picked.length < count && i < count * 20; i++) {
+    // Pas premier : les prénoms se succèdent sans qu'un même prénom revienne en rafale.
+    const name = FIRST_NAMES[(i * 17) % FIRST_NAMES.length]!;
+    const candidate = handle(name, i);
+    if (seen.has(candidate.toLowerCase())) continue;
+    seen.add(candidate.toLowerCase());
+    picked.push(candidate);
+  }
+  return picked;
+}
+
+/** Les anciens pseudos de bots, liés aux canards (« PlumeVif »), à remplacer (voir renameOldBots). */
+const OLD_NOUNS = [
   "Plume",
   "Bec",
   "Aile",
@@ -61,8 +155,7 @@ const NOUNS = [
   "Crete",
   "Gravier",
 ];
-
-const QUALIFIERS = [
+const OLD_QUALIFIERS = [
   "Vif",
   "Agile",
   "Rapide",
@@ -79,25 +172,31 @@ const QUALIFIERS = [
   "Placide",
   "Vorace",
 ];
+export function isOldBotName(username: string): boolean {
+  return OLD_NOUNS.some(
+    (noun) => username.startsWith(noun) && OLD_QUALIFIERS.includes(username.slice(noun.length)),
+  );
+}
 
 /**
- * Pseudos possibles, dans un ordre mélangé mais STABLE : deux exécutions
- * produisent la même liste, donc relancer le serveur ne recrée pas une
- * population entièrement différente.
+ * Renomme les bots dont le pseudo ne vient plus de la liste actuelle (anciens noms de canard,
+ * prénom retiré de FIRST_NAMES) : changer la liste suffit, la population suit au démarrage.
  */
-export function botUsernames(count: number): string[] {
-  const all: string[] = [];
-  for (const noun of NOUNS) {
-    for (const qualifier of QUALIFIERS) all.push(`${noun}${qualifier}`);
-  }
-  // Mélange déterministe : on parcourt la liste par pas premier, ce qui
-  // évite d'aligner tous les "Plume*" en tête sans dépendre du hasard.
-  const step = 137;
-  const picked: string[] = [];
-  for (let i = 0; picked.length < Math.min(count, all.length); i++) {
-    picked.push(all[(i * step) % all.length]!);
-  }
-  return picked;
+export async function renameOldBots(): Promise<number> {
+  const bots = await db.select().from(accounts).where(eq(accounts.role, BOT_ROLE));
+  const current = new Set(botUsernames(bots.length * 4 + 200).map((n) => n.toLowerCase()));
+  const old = bots.filter((bot) => !current.has(bot.username.toLowerCase()));
+  if (old.length === 0) return 0;
+  const taken = new Set(bots.map((bot) => bot.username.toLowerCase()));
+  const fresh = botUsernames(bots.length * 3).filter((name) => !taken.has(name.toLowerCase()));
+  await Promise.all(
+    old
+      .slice(0, fresh.length)
+      .map((bot, i) =>
+        db.update(accounts).set({ username: fresh[i]! }).where(eq(accounts.id, bot.id)),
+      ),
+  );
+  return Math.min(old.length, fresh.length);
 }
 
 export const BOT_LEVEL_ORDER = Object.keys(BOT_LEVELS) as BotLevel[];
@@ -188,7 +287,6 @@ export function planPopulation(
 export async function ensureBotPopulation(target = BOT_POPULATION): Promise<number> {
   const existing = await db.select().from(accounts).where(eq(accounts.role, BOT_ROLE));
   const missing = planPopulation(existing, target);
-  if (missing.length === 0) return 0;
 
   const taken = new Set(existing.map((a) => a.username.toLowerCase()));
   const candidates = botUsernames(target * 2 + missing.length).filter(
@@ -207,13 +305,37 @@ export async function ensureBotPopulation(target = BOT_POPULATION): Promise<numb
     // Classement de DÉPART seulement : il bouge ensuite avec les résultats,
     // sans jamais toucher au niveau ci-dessous.
     rating: jitteredRating(BOT_LEVELS[level].rating, existing.length + index),
+    paintRating: jitteredRating(BOT_LEVELS[level].paintRating, existing.length + index),
     role: BOT_ROLE,
     level,
   }));
 
-  if (rows.length === 0) return 0;
-  await db.insert(accounts).values(rows).onConflictDoNothing();
+  if (rows.length > 0) await db.insert(accounts).values(rows).onConflictDoNothing();
+  await renameOldBots();
+  await calibratePaintRatings();
   return rows.length;
+}
+
+/**
+ * Donne aux bots qui n'en ont pas encore (créés avant le Coloriage) leur classement de départ au
+ * Coloriage, celui de leur niveau (bots.ts#BOT_LEVELS, `paintRating`) avec le même bruit qu'au
+ * classement des bases. Rien à faire au démarrage suivant : seuls les NULL sont touchés.
+ */
+export async function calibratePaintRatings(): Promise<number> {
+  const pending = await db
+    .select()
+    .from(accounts)
+    .where(and(eq(accounts.role, BOT_ROLE), isNull(accounts.paintRating)))
+    .orderBy(asc(accounts.createdAt));
+  await Promise.all(
+    pending.map((bot, index) =>
+      db
+        .update(accounts)
+        .set({ paintRating: jitteredRating(BOT_LEVELS[levelOf(bot)].paintRating, index + 1) })
+        .where(eq(accounts.id, bot.id)),
+    ),
+  );
+  return pending.length;
 }
 
 /**
@@ -253,14 +375,20 @@ export interface BotOpponent {
  * retomberait toujours sur le même bot. `exclude` évite de servir deux fois
  * le même dans une partie à trois ou quatre.
  */
-export async function pickBotOpponents(rating: number, count: number): Promise<BotOpponent[]> {
+export async function pickBotOpponents(
+  rating: number,
+  count: number,
+  mode: GameMode = DEFAULT_GAME_MODE,
+): Promise<BotOpponent[]> {
   if (count <= 0) return [];
 
+  // Le classement du mode joué : au Coloriage, les bots n'ont pas la même force qu'aux bases.
+  const column = isPaintMode(mode) ? accounts.paintRating : accounts.rating;
   const pool = await db
     .select()
     .from(accounts)
     .where(eq(accounts.role, BOT_ROLE))
-    .orderBy(asc(sql`abs(${accounts.rating} - ${rating})`))
+    .orderBy(asc(sql`abs(coalesce(${column}, 0) - ${rating})`))
     .limit(Math.max(count * 4, 8));
 
   const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
@@ -270,7 +398,7 @@ export async function pickBotOpponents(rating: number, count: number): Promise<B
     // Le niveau du COMPTE, pas une déduction de son classement : c'est son
     // intelligence, elle ne change pas parce qu'il vient de gagner.
     level: levelOf(bot),
-    rating: bot.rating,
+    rating: isPaintMode(mode) ? (bot.paintRating ?? 0) : bot.rating,
     outfit: publicOutfit(bot.outfit),
   }));
 }
