@@ -1,11 +1,10 @@
 name: CI
 
+# Toute pull request vers dev, staging ou main (voir docs/15-livraison.md). Pas de CI au push : on ne pousse
+# jamais directement sur ces branches, et la construction suit la fusion dans dev (build.yml).
 on:
-  # main : la CI est rappelée par images.yml avant de publier (pas de double exécution).
-  push:
-    branches: [dev]
   pull_request:
-    branches: [main, dev]
+    branches: [dev, staging, main]
   workflow_call:
 
 concurrency:
@@ -13,6 +12,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Le chemin des fusions : dev ne reçoit que des branches enfants (feature/…, fix/…), staging que dev, main que
+  # staging. Exigé par la protection des trois branches : une PR qui saute une étape reste bloquée.
+  source:
+    name: Branche source autorisée
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Vérifier d'où vient la pull request
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+        run: |
+          case "$BASE" in
+            dev)
+              case "$HEAD" in
+                dev|staging|main) echo "::error::dev ne reçoit que des branches enfants (feature/…, fix/…), pas $HEAD."; exit 1 ;;
+              esac ;;
+            staging)
+              [ "$HEAD" = dev ] || { echo "::error::staging ne reçoit que dev, pas $HEAD."; exit 1; } ;;
+            main)
+              [ "$HEAD" = staging ] || { echo "::error::main ne reçoit que staging, pas $HEAD."; exit 1; } ;;
+          esac
+          echo "$HEAD vers $BASE : autorisé."
+
   lint-test-build:
     name: Lint, typecheck, test & build (${{ matrix.service }})
     runs-on: ubuntu-latest

@@ -39,14 +39,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Le tag est souvent posé juste après la fusion : les images de main peuvent être encore en construction.
+      # Le tag est souvent posé juste après la fusion : la promotion vers main peut être encore en cours.
       - name: Attendre les images de ce commit
         run: |
           for image in duck-front duck-back; do
             for i in $(seq 1 40); do
               if docker buildx imagetools inspect "ghcr.io/rxdy/$image:$GITHUB_SHA" > /dev/null 2>&1; then break; fi
               if [ "$i" = 40 ]; then
-                echo "::error::Aucune image $image pour $GITHUB_SHA. Ce commit n'est pas passé par images.yml : la release ne reconstruit jamais."
+                echo "::error::Aucune image $image pour $GITHUB_SHA. Ce commit n'est pas passé par la promotion vers main (promote.yml) : la release ne reconstruit jamais."
                 exit 1
               fi
               echo "Image $image $GITHUB_SHA pas encore publiée ($i/40)..."; sleep 30
