@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
 import type { WebSocket } from "ws";
 import { Tile, type GameMap } from "./game-engine/index.js";
 import { generateMap } from "./map-generator/index.js";
-import { GameRoom } from "./room.js";
+import { STEP_MS } from "./shared.js";
+import { FLEE_MS, GameRoom } from "./room.js";
 import { PLAYER_COLORS } from "./shared.js";
 import { POINTS_PER_BASE } from "./game-engine/index.js";
 
@@ -18,6 +19,15 @@ function lastMessage(socket: WebSocket): { type: string; [key: string]: unknown 
 
 function testMap(seed = 1): GameMap {
   return generateMap({ width: 12, height: 12, seed });
+}
+
+/** Le dernier état reçu par ce joueur. */
+function lastState(socket: { send: unknown }): { players: { x: number }[] } {
+  const calls = (socket.send as unknown as { mock: { calls: [string][] } }).mock.calls;
+  return calls
+    .map(([raw]) => JSON.parse(raw) as { type: string; players: { x: number }[] })
+    .filter((m) => m.type === "STATE")
+    .at(-1)!;
 }
 
 describe("GameRoom", () => {
@@ -81,37 +91,160 @@ describe("GameRoom", () => {
     expect(lastMessage.players[0].x).toBeGreaterThanOrEqual(0);
   });
 
-  it("ignores a MOVE sent faster than any human could type (client scripté)", () => {
-    const openMap: GameMap = {
-      width: 5,
-      height: 1,
-      tiles: [[Tile.Spawn, Tile.Empty, Tile.Empty, Tile.Empty, Tile.Empty]],
-    };
+  describe("un pas par glissade", () => {
+    afterEach(() => vi.useRealTimers());
 
-    vi.useFakeTimers();
-    try {
-      const room = new GameRoom("room-cooldown", openMap);
+    /** Un couloir assez long, et un joueur au départ (1,1). */
+    function corridor() {
+      vi.useFakeTimers();
+      const tiles = [Array(9).fill(Tile.Wall), Array(9).fill(Tile.Empty), Array(9).fill(Tile.Wall)];
+      tiles[1]![0] = Tile.Wall;
+      tiles[1]![1] = Tile.Spawn;
+      const room = new GameRoom("pas", { width: 9, height: 3, tiles });
       const socket = fakeSocket();
-      room.join("p1", "Alice", socket);
-
-      room.handle("p1", { type: "MOVE", direction: "RIGHT" });
-      room.handle("p1", { type: "MOVE", direction: "RIGHT" }); // même milliseconde, ignoré
-
-      let calls = (socket.send as ReturnType<typeof vi.fn>).mock.calls;
-      let lastMessage = JSON.parse(calls[calls.length - 1]![0] as string);
-      expect(lastMessage.players[0]).toMatchObject({ x: 1 });
-
-      // 50 ms = 20 actions/s : au-delà de ce qu'un joueur atteint au clavier,
-      // donc jamais atteint en jouant normalement.
-      vi.advanceTimersByTime(50);
-      room.handle("p1", { type: "MOVE", direction: "RIGHT" }); // plancher écoulé, accepté
-
-      calls = (socket.send as ReturnType<typeof vi.fn>).mock.calls;
-      lastMessage = JSON.parse(calls[calls.length - 1]![0] as string);
-      expect(lastMessage.players[0]).toMatchObject({ x: 2 });
-    } finally {
-      vi.useRealTimers();
+      room.join("p1", "Ana", socket);
+      const x = () => lastState(socket).players[0]!.x;
+      const right = () => room.handle("p1", { type: "MOVE", direction: "RIGHT" });
+      return { x, right, room };
     }
+
+    it("n'avance pas plus vite en martelant, même avec un client scripté", () => {
+      const { x, right } = corridor();
+
+      for (let i = 0; i < 20; i++) right();
+      expect(x()).toBe(2);
+
+      vi.advanceTimersByTime(STEP_MS - 1);
+      expect(x()).toBe(2);
+      vi.advanceTimersByTime(1);
+      // Un seul pas était gardé, pas les dix-neuf autres.
+      expect(x()).toBe(3);
+      vi.advanceTimersByTime(STEP_MS * 5);
+      expect(x()).toBe(3);
+    });
+
+    it("répond aussitôt à un canard au repos", () => {
+      const { x, right } = corridor();
+      right();
+      vi.advanceTimersByTime(STEP_MS);
+
+      right();
+
+      expect(x()).toBe(3);
+    });
+
+    it("oublie le pas en attente d'un joueur parti", () => {
+      const { right, room } = corridor();
+      right();
+      right();
+
+      room.leave("p1");
+
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe("chance de fuir", () => {
+    afterEach(() => vi.useRealTimers());
+
+    type Seen = { id: string; x: number; y: number; score: number };
+    const seen = (socket: WebSocket, id: string) =>
+      (lastState(socket) as unknown as { players: Seen[] }).players.find((p) => p.id === id)!;
+
+    /** Couloir : A part de x=1, B de x=7 ; ils se retrouvent face à face en x=4 et x=5. */
+    function faceToFace() {
+      vi.useFakeTimers();
+      const row = Array(9).fill(Tile.Empty);
+      row[0] = Tile.Wall;
+      row[8] = Tile.Wall;
+      row[1] = Tile.Spawn;
+      row[7] = Tile.Spawn;
+      const tiles = [Array(9).fill(Tile.Wall), row, Array(9).fill(Tile.Wall)];
+      const room = new GameRoom("fuite", { width: 9, height: 3, tiles });
+      const socket = fakeSocket();
+      room.join("a", "Ana", socket);
+      room.join("b", "Bob", fakeSocket());
+      const move = (id: string, direction: "LEFT" | "RIGHT" | "UP") =>
+        room.handle(id, { type: "MOVE", direction });
+      for (let i = 0; i < 3; i++) {
+        move("a", "RIGHT");
+        if (i < 2) move("b", "LEFT");
+        vi.advanceTimersByTime(STEP_MS);
+      }
+      // Les protections de départ sont passées, plus aucun pas en attente.
+      vi.advanceTimersByTime(2000);
+      const a = () => seen(socket, "a");
+      const b = () => seen(socket, "b");
+      expect([a().x, b().x]).toEqual([4, 5]);
+      return { move, a, b };
+    }
+
+    it("touche une cible immobile, une fois la chance de fuir passée", () => {
+      const { move, a, b } = faceToFace();
+      move("a", "RIGHT");
+      expect(a().x).toBe(4);
+
+      vi.advanceTimersByTime(FLEE_MS);
+
+      expect(a().x).toBe(5);
+      expect(b().x).toBe(7); // renvoyé chez lui
+    });
+
+    it("laisse fuir la victime qui part dans l'intervalle", () => {
+      const { move, a, b } = faceToFace();
+      move("a", "RIGHT");
+      vi.advanceTimersByTime(FLEE_MS / 2);
+      move("b", "RIGHT");
+
+      vi.advanceTimersByTime(FLEE_MS);
+
+      expect(b().x).toBe(6);
+      expect(a().x).toBe(5); // entré sur la case libérée, sans toucher
+    });
+
+    it("touche la victime qui part trop tard", () => {
+      const { move, a, b } = faceToFace();
+      move("a", "RIGHT");
+      vi.advanceTimersByTime(FLEE_MS);
+      move("b", "RIGHT");
+
+      expect(a().x).toBe(5);
+      expect(b().x).toBe(7);
+    });
+
+    it("ne sauve pas une fuite contre un mur", () => {
+      const { move, a, b } = faceToFace();
+      move("a", "RIGHT");
+      move("b", "UP");
+      vi.advanceTimersByTime(FLEE_MS);
+
+      expect(a().x).toBe(5);
+      expect(b().x).toBe(7);
+    });
+
+    it("face à face : le premier arrivé touche, la riposte tombe", () => {
+      const { move, a, b } = faceToFace();
+      move("a", "RIGHT");
+      vi.advanceTimersByTime(FLEE_MS / 3);
+      move("b", "LEFT");
+
+      expect(a().x).toBe(5);
+      expect(b().x).toBe(7);
+      vi.advanceTimersByTime(STEP_MS * 3);
+      expect(b().x).toBe(7);
+    });
+
+    it("garde le pas demandé pendant la retenue", () => {
+      const { move, a } = faceToFace();
+      move("a", "RIGHT");
+      move("a", "RIGHT");
+      vi.advanceTimersByTime(FLEE_MS);
+      expect(a().x).toBe(5);
+
+      vi.advanceTimersByTime(STEP_MS);
+
+      expect(a().x).toBe(6);
+    });
   });
 
   it("spawns the player on a custom map's Spawn tile (mode entraînement)", () => {
@@ -369,10 +502,10 @@ describe("GameRoom", () => {
         room.start();
 
         room.handle("p1", { type: "MOVE", direction: "RIGHT" });
-        vi.advanceTimersByTime(150);
+        vi.advanceTimersByTime(STEP_MS);
         room.handle("p1", { type: "MOVE", direction: "RIGHT" }); // atteint le but
 
-        expect(onEnd.mock.calls[0]![0].durationMs).toBe(150);
+        expect(onEnd.mock.calls[0]![0].durationMs).toBe(STEP_MS);
       } finally {
         vi.useRealTimers();
       }
@@ -399,11 +532,11 @@ describe("GameRoom", () => {
 
         room.join("p1", "Alice", fakeSocket());
         room.handle("p1", { type: "MOVE", direction: "RIGHT" });
-        vi.advanceTimersByTime(150);
+        vi.advanceTimersByTime(STEP_MS);
         room.start(); // réveil tardif, la salle n'attendait pas
         room.handle("p1", { type: "MOVE", direction: "RIGHT" });
 
-        expect(onEnd.mock.calls[0]![0].durationMs).toBe(150);
+        expect(onEnd.mock.calls[0]![0].durationMs).toBe(STEP_MS);
       } finally {
         vi.useRealTimers();
       }
@@ -419,9 +552,9 @@ describe("GameRoom", () => {
 
     function scoreOnce(room: GameRoom) {
       room.handle("p1", { type: "MOVE", direction: "RIGHT" });
-      vi.advanceTimersByTime(150);
+      vi.advanceTimersByTime(STEP_MS);
       room.handle("p1", { type: "MOVE", direction: "RIGHT" }); // (2,0) = Goal
-      vi.advanceTimersByTime(150);
+      vi.advanceTimersByTime(STEP_MS);
     }
 
     it("broadcasts STATE (not END) while the score is still below winScore", () => {
@@ -496,6 +629,56 @@ describe("GameRoom", () => {
       }
     });
 
+    it("récompense le vainqueur connecté : son compte et ses pas, et le message n'est que pour lui", async () => {
+      vi.useFakeTimers();
+      try {
+        const reward = vi.fn().mockResolvedValue({ type: "CHEST", outcome: "won", rarity: "or" });
+        const room = new GameRoom("room-reward", mapWithGoal, [], 2 * POINTS_PER_BASE, {
+          mapName: "#1 map 1v1",
+          mode: "duel",
+          onEnd: vi.fn(),
+          reward,
+        });
+        const winner = fakeSocket();
+        const other = fakeSocket();
+        room.join("p1", "Alice", winner, "anon-1", [], "compte-alice");
+        room.join("p2", "Bob", other, "anon-2");
+
+        scoreOnce(room);
+        scoreOnce(room);
+        await vi.runAllTimersAsync();
+
+        expect(reward).toHaveBeenCalledWith({
+          accountId: "compte-alice",
+          moves: expect.any(Number),
+        });
+        expect(reward.mock.calls[0]![0].moves).toBeGreaterThan(0);
+        expect(lastMessage(winner)).toEqual({ type: "CHEST", outcome: "won", rarity: "or" });
+        expect(lastMessage(other).type).toBe("END");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ne récompense pas un vainqueur invité", () => {
+      vi.useFakeTimers();
+      try {
+        const reward = vi.fn();
+        const room = new GameRoom("room-guest", mapWithGoal, [], 2 * POINTS_PER_BASE, {
+          mapName: "#1 map 1v1",
+          mode: "duel",
+          onEnd: vi.fn(),
+          reward,
+        });
+        room.join("p1", "Invité", fakeSocket(), "anon-1");
+        scoreOnce(room);
+        scoreOnce(room);
+        expect(reward).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("chronomètre la partie à partir de l'entrée du premier joueur", () => {
       // La salle est créée puis rejointe : cette latence ne doit pas être
       // facturée au joueur dans le récapitulatif de la page Compte.
@@ -513,7 +696,7 @@ describe("GameRoom", () => {
         scoreOnce(room); // base atteinte au 2e coup, 150 ms après l'entrée
 
         // Les 5 s d'attente ne comptent pas : seul le temps joué est mesuré.
-        expect(onEnd.mock.calls[0]![0].durationMs).toBe(150);
+        expect(onEnd.mock.calls[0]![0].durationMs).toBe(STEP_MS);
       } finally {
         vi.useRealTimers();
       }
@@ -578,5 +761,26 @@ describe("GameRoom", () => {
         vi.useRealTimers();
       }
     });
+  });
+});
+
+describe("décompte de départ", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("refuse tout coup avant la fin, puis les accepte", () => {
+    vi.useFakeTimers();
+    const map: GameMap = { width: 2, height: 1, tiles: [[Tile.Spawn, Tile.Empty]] };
+    const room = new GameRoom("countdown", map);
+    const messages: { type: string; countdownMs?: number; players: { x: number }[] }[] = [];
+    const socket = { send: (raw: string) => messages.push(JSON.parse(raw)) };
+    room.join("p1", "Un", socket as never);
+
+    room.startCountdown(3000);
+    room.handle("p1", { type: "MOVE", direction: "RIGHT" });
+    expect(messages.at(-1)).toMatchObject({ countdownMs: 3000, players: [{ x: 0 }] });
+
+    vi.advanceTimersByTime(3000);
+    room.handle("p1", { type: "MOVE", direction: "RIGHT" });
+    expect(messages.at(-1)).toMatchObject({ countdownMs: 0, players: [{ x: 1 }] });
   });
 });

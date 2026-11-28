@@ -1,26 +1,35 @@
-import { applyMove, Tile, type GameMap, type GameState } from "./game-engine/index.js";
+import {
+  applyFill,
+  applyMove,
+  applyPaintMove,
+  FILL_DELAY_MS,
+  DIRECTION_DELTA,
+  isFullyPainted,
+  paintableCount,
+  painterOf,
+  Tile,
+  wouldTag,
+  type GameMap,
+  type GameState,
+  type PaintBoard,
+  type PaintChange,
+} from "./game-engine/index.js";
 import { BOT_LEVELS, chooseBotDirection, DEFAULT_BOT_LEVEL, type BotLevel } from "./bots.js";
+import { choosePaintDirection, type PaintBotMemory } from "./paintBots.js";
 import type {
   ClientMessage,
+  Direction,
   MapMessage,
+  PaintCellWire,
   PlayerState,
   ServerMessage,
   WireSpawn,
 } from "./protocol.js";
-import { PLAYER_COLORS } from "./shared.js";
+import { PLAYER_COLORS, STEP_MS } from "./shared.js";
+import { randomBotOutfit } from "./catalog.js";
 import type { GameMode } from "./shared.js";
 import type { MatchResult } from "./db.js";
 import type { WebSocket } from "ws";
-
-// Plancher anti-triche, PAS une vitesse de jeu : marteler la touche est un
-// skill assumé (connaître la carte et enchaîner vite doit payer, voir
-// docs/02-gameplay.md#rythme-de-déplacement), donc on ne plafonne pas le
-// joueur. Un humain culmine autour de 10-14 actions/s ; à 50 ms (20/s) on
-// laisse la marge à tout le monde tout en écartant un client scripté qui
-// enverrait des centaines de MOVE par seconde. Les vrais ralentissements
-// viendront des cases à effet (sable...), en relevant cet intervalle
-// localement pour le joueur concerné.
-const MOVE_FLOOR_MS = 50;
 
 /**
  * Fourni pour une salle de Duel (voir back/src/index.ts) : permet
@@ -31,6 +40,33 @@ export interface MatchContext {
   mapName: string;
   mode: GameMode;
   onEnd: (result: MatchResult) => void;
+  /**
+   * Récompense du vainqueur s'il a un compte (partie publique seulement) : le message renvoyé lui est
+   * envoyé, à lui seul, après END.
+   */
+  reward?: (winner: { accountId: string; moves: number }) => Promise<ServerMessage | undefined>;
+}
+
+/**
+ * Chance de fuir. Quand un coup toucherait un adversaire, la salle attend ce délai avant de le jouer :
+ * si la victime part dans l'intervalle, elle s'échappe et l'attaquant entre simplement sur la case
+ * libérée. Deux joueurs qui appuient presque en même temps ne se départagent plus à l'ordre
+ * d'arrivée des messages : on ne pénalise pas celui qui fuit. Assez court pour ne pas se sentir.
+ */
+export const FLEE_MS = 90;
+
+/** Règle Coloriage (voir game-engine/paint.ts) : la partie dure `durationMs`, puis on compte. */
+export interface PaintRules {
+  durationMs: number;
+  /**
+   * Équipe de chaque place (parties perso, voir lobby.ts) ; aussi l'indice de sa couleur. Une
+   * équipe d'une seule place joue pour elle-même. Absent : chacun pour soi.
+   */
+  teams?: readonly number[];
+}
+
+function toWire({ x, y, cell }: PaintChange): PaintCellWire {
+  return cell ? { x, y, ...cell } : { x, y, count: 0 };
 }
 
 export class GameRoom {
@@ -39,6 +75,26 @@ export class GameRoom {
   private botTimers: ReturnType<typeof setInterval>[] = [];
   private spawnOrder: WireSpawn[];
   private lastMoveAt = new Map<string, number>();
+  /** Compte de chaque joueur connecté (absent pour un invité ou un bot). */
+  private accountIds = new Map<string, string>();
+  /** Pas réellement joués par chacun : en dessous d'un seuil, on n'a pas vraiment joué. */
+  private moves = new Map<string, number>();
+  /** Le pas demandé pendant une glissade : il part dès qu'elle finit. Un seul, le dernier. */
+  private pending = new Map<
+    string,
+    { direction: Direction; timer: ReturnType<typeof setTimeout> }
+  >();
+  /** Coups qui toucheraient quelqu'un, retenus le temps de lui laisser fuir (FLEE_MS). */
+  private holds = new Map<
+    string,
+    {
+      direction: Direction;
+      victimId: string;
+      timer: ReturnType<typeof setTimeout>;
+      /** Le pas demandé pendant la retenue : il suit, au rythme normal. */
+      then?: Direction;
+    }
+  >();
   private winScore?: number;
   private matchContext?: MatchContext;
   private ended = false;
@@ -61,10 +117,22 @@ export class GameRoom {
   // l'attente (voir protocol.ts#WaitingMessage). Absente en entraînement, qui
   // part immédiatement.
   private waitingUntil?: number;
+  // Fin du décompte 3-2-1 : avant cet instant, aucun coup n'est accepté, ni des
+  // joueurs ni des bots.
+  private playableAt = 0;
   // Identifiant anonyme par joueur (voir front/src/lib/anonId.ts), séparé du
   // Player du moteur de jeu : il ne doit jamais être diffusé aux autres
   // joueurs via broadcastState, seulement utilisé pour enregistrer la partie.
   private anonIds = new Map<string, string>();
+  /** Coloriage seulement : les cases peintes, l'échéance de la partie et son minuteur. */
+  private paint?: {
+    rules: PaintRules;
+    board: PaintBoard;
+    endsAt?: number;
+    timer?: ReturnType<typeof setTimeout>;
+    /** Remplissages de zones en attente (voir FILL_DELAY_MS). */
+    fills: Set<ReturnType<typeof setTimeout>>;
+  };
 
   /**
    * `spawnOrder`, si fourni (carte custom depuis l'éditeur, voir
@@ -91,8 +159,10 @@ export class GameRoom {
     winScore?: number,
     matchContext?: MatchContext,
     capacity?: number,
+    paint?: PaintRules,
   ) {
     this.state = { id, map, players: [] };
+    if (paint) this.paint = { rules: paint, board: new Map(), fills: new Set() };
     this.spawnOrder = spawnOrder;
     this.winScore = winScore;
     this.matchContext = matchContext;
@@ -133,11 +203,13 @@ export class GameRoom {
     name: string,
     socket: WebSocket,
     anonId?: string,
-    accessory?: string,
+    outfit?: string[],
+    accountId?: string,
   ): void {
     this.startedAt ??= Date.now();
     this.sockets.set(playerId, socket);
-    this.addPlayer(playerId, name, accessory);
+    if (accountId) this.accountIds.set(playerId, accountId);
+    this.addPlayer(playerId, name, outfit);
     if (anonId) this.anonIds.set(playerId, anonId);
     this.broadcastState();
   }
@@ -163,11 +235,25 @@ export class GameRoom {
    * fin du délai part immédiatement, et le délai qui expire ensuite ne doit
    * pas remettre son chrono à zéro en pleine partie.
    */
-  start(): void {
+  start(countdownMs = 0): void {
     if (!this.waiting) return;
     this.waiting = false;
     this.waitingUntil = undefined;
-    this.startedAt = Date.now();
+    this.startCountdown(countdownMs);
+  }
+
+  /**
+   * Montre le plateau et retient tout le monde `countdownMs` : chacun a le temps
+   * de repérer la carte et son canard. Le chrono de la partie part à la fin.
+   */
+  startCountdown(countdownMs: number): void {
+    this.playableAt = Date.now() + countdownMs;
+    this.startedAt = this.playableAt;
+    if (this.paint) {
+      clearTimeout(this.paint.timer);
+      this.paint.endsAt = this.playableAt + this.paint.rules.durationMs;
+      this.paint.timer = setTimeout(() => this.finishPaint(), this.paint.endsAt - Date.now());
+    }
     this.broadcastState();
   }
 
@@ -181,8 +267,10 @@ export class GameRoom {
     name: string,
     level: BotLevel = DEFAULT_BOT_LEVEL,
     anonId?: string,
+    outfit?: string[],
   ): void {
-    this.addPlayer(playerId, name);
+    // Un bot sans tenue à lui en reçoit une pour la partie, à la mesure de son niveau.
+    this.addPlayer(playerId, name, outfit?.length ? outfit : randomBotOutfit(level));
     // Un bot a un compte (voir botAccounts.ts) : son identifiant anonyme relie
     // la partie à ce compte, donc ses statistiques et son classement vivent
     // exactement comme ceux d'un joueur.
@@ -194,11 +282,25 @@ export class GameRoom {
     // précédents tourner indéfiniment après la fin de la partie — des bots
     // fantômes qui continuent de bouger dans une salle que plus personne ne
     // regarde.
+    // Coloriage : le cadre que ce bot est en train de fermer (voir paintBots.ts).
+    const memory: PaintBotMemory = {};
     this.botTimers.push(
-      setInterval(() => {
-        const direction = chooseBotDirection(this.state, playerId, level, Date.now());
-        this.handle(playerId, { type: "MOVE", direction });
-      }, BOT_LEVELS[level].intervalMs),
+      setInterval(
+        () => {
+          const direction = this.paint
+            ? choosePaintDirection(
+                this.state,
+                this.paint.board,
+                playerId,
+                level,
+                Math.random,
+                memory,
+              )
+            : chooseBotDirection(this.state, playerId, level, Date.now());
+          this.handle(playerId, { type: "MOVE", direction });
+        },
+        this.paint ? BOT_LEVELS[level].paintIntervalMs : BOT_LEVELS[level].intervalMs,
+      ),
     );
   }
 
@@ -206,10 +308,16 @@ export class GameRoom {
     this.sockets.delete(playerId);
     this.state.players = this.state.players.filter((p) => p.id !== playerId);
     this.lastMoveAt.delete(playerId);
+    this.accountIds.delete(playerId);
+    this.forget(playerId);
     this.anonIds.delete(playerId);
     // Plus aucun humain dans la salle : on arrête les bots pour ne pas
     // laisser des intervalles tourner indéfiniment en arrière-plan.
-    if (this.sockets.size === 0) this.stopBots();
+    if (this.sockets.size === 0) {
+      this.stopBots();
+      clearTimeout(this.paint?.timer);
+      this.stopFills();
+    }
     this.broadcastState();
   }
 
@@ -225,23 +333,160 @@ export class GameRoom {
       width: this.state.map.width,
       height: this.state.map.height,
       tiles: this.state.map.tiles,
+      ...(this.paint && {
+        paint: {
+          durationMs: this.paint.rules.durationMs,
+          paintable: paintableCount(this.state.map),
+          cells: [...this.paint.board].map(([key, cell]) => {
+            const [x, y] = key.split(",").map(Number) as [number, number];
+            return toWire({ x, y, cell });
+          }),
+        },
+      }),
     };
   }
 
   handle(playerId: string, message: ClientMessage): void {
     if (this.waiting) return; // partie pas encore partie : on attend encore des joueurs
     if (this.ended) return; // partie déjà terminée : plus aucun coup n'est accepté
+    if (Date.now() < this.playableAt) return; // décompte en cours
 
-    if (message.type === "MOVE") {
-      const now = Date.now();
-      const last = this.lastMoveAt.get(playerId) ?? 0;
-      if (now - last < MOVE_FLOOR_MS) return; // plus vite qu'humainement possible : ignoré
-      this.lastMoveAt.set(playerId, now);
+    if (message.type === "MOVE") this.pace(playerId, message.direction);
+  }
 
-      this.state = applyMove(this.state, playerId, message.direction, now);
-      this.broadcastState();
-      this.checkForWinner();
+  /** Un pas à la fois, le temps d'une glissade entière (STEP_MS). */
+  private pace(playerId: string, direction: Direction): void {
+    const held = this.holds.get(playerId);
+    if (held) {
+      held.then = direction;
+      return;
     }
+    const queued = this.pending.get(playerId);
+    if (queued) {
+      queued.direction = direction;
+      return;
+    }
+    const wait = (this.lastMoveAt.get(playerId) ?? -STEP_MS) + STEP_MS - Date.now();
+    if (wait <= 0) return this.step(playerId, direction);
+
+    const next = {
+      direction,
+      timer: setTimeout(() => {
+        this.pending.delete(playerId);
+        this.step(playerId, next.direction);
+      }, wait),
+    };
+    this.pending.set(playerId, next);
+  }
+
+  private step(playerId: string, direction: Direction): void {
+    if (this.ended) return;
+    const now = Date.now();
+    // Coloriage : personne ne touche personne, il n'y a pas de fuite à arbitrer.
+    if (this.paint) return this.apply(playerId, direction, now);
+
+    // Visé par un coup retenu, et ce pas fonce sur l'attaquant : il était là le premier, il touche.
+    for (const [attackerId, hold] of this.holds) {
+      if (hold.victimId !== playerId || !this.movesOnto(playerId, direction, attackerId)) continue;
+      const immuneBefore = this.immuneUntil(playerId);
+      this.resolveHold(attackerId);
+      if (this.immuneUntil(playerId) !== immuneBefore) return; // renvoyé chez lui : son pas tombe
+    }
+
+    const victim = wouldTag(this.state, playerId, direction, now);
+    if (victim) {
+      this.lastMoveAt.set(playerId, now);
+      this.holds.set(playerId, {
+        direction,
+        victimId: victim.id,
+        timer: setTimeout(() => this.resolveHold(playerId), FLEE_MS),
+      });
+      return;
+    }
+    this.apply(playerId, direction, now);
+  }
+
+  private movesOnto(playerId: string, direction: Direction, otherId: string): boolean {
+    const me = this.state.players.find((p) => p.id === playerId);
+    const other = this.state.players.find((p) => p.id === otherId);
+    const delta = DIRECTION_DELTA[direction];
+    return !!me && !!other && !!delta && me.x + delta.dx === other.x && me.y + delta.dy === other.y;
+  }
+
+  private immuneUntil(playerId: string): number | undefined {
+    return this.state.players.find((p) => p.id === playerId)?.immuneUntil;
+  }
+
+  /** Fin de la chance de fuir : le coup retenu est joué sur l'état du moment. */
+  private resolveHold(playerId: string): void {
+    const hold = this.holds.get(playerId);
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    this.holds.delete(playerId);
+    this.apply(playerId, hold.direction, Date.now());
+    if (hold.then && !this.ended) this.pace(playerId, hold.then);
+  }
+
+  private apply(playerId: string, direction: Direction, now: number): void {
+    if (this.ended) return;
+    this.lastMoveAt.set(playerId, now);
+    this.moves.set(playerId, (this.moves.get(playerId) ?? 0) + 1);
+    if (this.paint) {
+      const { state, changes, closes } = applyPaintMove(
+        this.state,
+        this.paint.board,
+        playerId,
+        direction,
+      );
+      this.state = state;
+      if (changes.length > 0) this.sendAll({ type: "PAINT", cells: changes.map(toWire) });
+      this.broadcastState();
+      const closer = this.state.players.find((p) => p.id === playerId);
+      if (closes && closer) this.scheduleFill(painterOf(closer), { x: closer.x, y: closer.y });
+      if (isFullyPainted(this.state.map, this.paint.board)) this.finishPaint();
+      return;
+    }
+    const before = new Map(this.state.players.map((p) => [p.id, p.immuneUntil]));
+    this.state = applyMove(this.state, playerId, direction, now);
+    // Renvoyé à sa base (touché, ou point marqué) : le pas demandé d'avant ne vaut plus.
+    for (const player of this.state.players) {
+      if (player.immuneUntil !== before.get(player.id)) this.forget(player.id);
+    }
+    this.broadcastState();
+    this.checkForWinner();
+  }
+
+  /**
+   * La zone se remplit FILL_DELAY_MS après la case qui la ferme : le joueur voit son cadre fini,
+   * puis l'intérieur se colorie en vague depuis `from` (voir front/src/lib/paintLayer.ts). La zone
+   * est recalculée au moment du remplissage : ce qu'un autre a acquis entre-temps reste à lui.
+   */
+  private scheduleFill(painter: string, from: { x: number; y: number }): void {
+    const paint = this.paint;
+    if (!paint) return;
+    const timer = setTimeout(() => {
+      paint.fills.delete(timer);
+      if (this.ended) return;
+      const { state, changes } = applyFill(this.state, paint.board, painter);
+      if (changes.length === 0) return;
+      this.state = state;
+      this.sendAll({ type: "PAINT", cells: changes.map(toWire), from });
+      this.broadcastState();
+      if (isFullyPainted(this.state.map, paint.board)) this.finishPaint();
+    }, FILL_DELAY_MS);
+    paint.fills.add(timer);
+  }
+
+  private stopFills(): void {
+    for (const timer of this.paint?.fills ?? []) clearTimeout(timer);
+    this.paint?.fills.clear();
+  }
+
+  private forget(playerId: string): void {
+    clearTimeout(this.pending.get(playerId)?.timer);
+    this.pending.delete(playerId);
+    clearTimeout(this.holds.get(playerId)?.timer);
+    this.holds.delete(playerId);
   }
 
   /**
@@ -255,9 +500,32 @@ export class GameRoom {
     if (this.winScore === undefined) return;
     const winner = this.state.players.find((p) => p.score >= this.winScore!);
     if (!winner) return;
+    this.finish(winner.id);
+  }
 
+  /**
+   * Fin du Coloriage : au bout du temps, ou dès que plus rien n'est gris. Le plus de cases gagne ;
+   * deux joueurs à égalité en tête, personne ne gagne.
+   */
+  private finishPaint(): void {
+    if (this.ended || !this.paint) return;
+    clearTimeout(this.paint.timer);
+    this.stopFills();
+    // En équipe, les coéquipiers ont le même score : on compare les peintres, pas les canards.
+    // Le vainqueur annoncé est un membre de l'équipe gagnante (le client retrouve son équipe).
+    const best = Math.max(0, ...this.state.players.map((p) => p.score));
+    const leaders = new Set(
+      this.state.players.filter((p) => p.score === best).map((p) => painterOf(p)),
+    );
+    const winner = this.state.players.find((p) => p.score === best);
+    this.finish(leaders.size === 1 && best > 0 && winner ? winner.id : null);
+  }
+
+  private finish(winnerId: string | null): void {
+    if (this.ended) return;
     this.ended = true;
     this.stopBots();
+    for (const id of [...this.pending.keys(), ...this.holds.keys()]) this.forget(id);
 
     if (this.matchContext) {
       this.matchContext.onEnd({
@@ -269,19 +537,29 @@ export class GameRoom {
           name: p.name,
           color: p.color,
           score: p.score,
-          isWinner: p.id === winner.id,
+          isWinner: p.id === winnerId,
         })),
       });
     }
 
-    const message: ServerMessage = { type: "END", winnerId: winner.id };
-    const payload = JSON.stringify(message);
-    for (const socket of this.sockets.values()) {
-      socket.send(payload);
+    // Coloriage : le chrono affiché tombe à zéro avec la fin, même terminée avant l'heure.
+    if (this.paint) this.broadcastState();
+    this.sendAll({ type: "END", winnerId });
+    if (!winnerId) return;
+
+    const accountId = this.accountIds.get(winnerId);
+    if (accountId && this.matchContext?.reward) {
+      const moves = this.moves.get(winnerId) ?? 0;
+      this.matchContext
+        .reward({ accountId, moves })
+        .then((reward) => {
+          if (reward) this.sockets.get(winnerId)?.send(JSON.stringify(reward));
+        })
+        .catch((error: unknown) => console.error("Échec de la récompense :", error));
     }
   }
 
-  private addPlayer(playerId: string, name: string, accessory?: string): void {
+  private addPlayer(playerId: string, name: string, outfit: string[] = []): void {
     const spawn = this.findSpawn();
     // La couleur vient du SPAWN, pas du rang d'arrivée : une carte qui
     // n'utilise pas toutes les couleurs (spawn-0/2/3, par exemple) ferait
@@ -290,12 +568,19 @@ export class GameRoom {
     // front/src/lib/mapEditor.ts#toWireSpawns). Sans indice de couleur (carte
     // procédurale, dont les Spawn sont anonymes), le rang reste le seul
     // repère disponible.
-    const colorIndex = spawn.color ?? this.state.players.length;
+    const seat = this.state.players.length;
+    // En équipe, la couleur est celle de l'équipe : les coéquipiers se reconnaissent d'un coup d'œil.
+    const teams = this.paint?.rules.teams;
+    const teamIndex = teams?.[seat];
+    const shared = teamIndex !== undefined && teams!.filter((t) => t === teamIndex).length > 1;
+    const team = shared ? teamIndex : undefined;
+    const colorIndex = teamIndex ?? spawn.color ?? seat;
     this.state.players.push({
       id: playerId,
       name,
       color: PLAYER_COLORS[colorIndex % PLAYER_COLORS.length]!,
-      accessory: accessory ?? "none",
+      outfit,
+      ...(team !== undefined && { team: `equipe-${team}` }),
       x: spawn.x,
       y: spawn.y,
       spawnX: spawn.x,
@@ -352,10 +637,19 @@ export class GameRoom {
           // du serveur, même raison que PlayerState#immuneForMs.
           startsInMs: Math.max(0, (this.waitingUntil ?? now) - now),
         }
-      : { type: "STATE", players };
+      : {
+          type: "STATE",
+          players,
+          countdownMs: Math.max(0, this.playableAt - now),
+          ...(this.paint?.endsAt !== undefined && {
+            endsInMs: this.ended ? 0 : Math.max(0, this.paint.endsAt - now),
+          }),
+        };
+    this.sendAll(message);
+  }
+
+  private sendAll(message: ServerMessage): void {
     const payload = JSON.stringify(message);
-    for (const socket of this.sockets.values()) {
-      socket.send(payload);
-    }
+    for (const socket of this.sockets.values()) socket.send(payload);
   }
 }

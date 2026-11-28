@@ -12,9 +12,8 @@ const DIRECTIONS: Direction[] = ["UP", "DOWN", "LEFT", "RIGHT"];
 /**
  * Niveaux de bots. La force vient de DEUX leviers, et jamais d'un troisième :
  *
- * 1. la cadence (`intervalMs`), toujours SOUS la vitesse d'un humain qui
- *    martèle la touche (~10-14 actions/s, voir docs/02-gameplay.md#rythme-de-
- *    déplacement). Un adversaire plus rapide qu'un humain ne se lit pas comme
+ * 1. la cadence (`intervalMs`), toujours SOUS le rythme maximal d'un joueur (un
+ *    pas toutes les STEP_MS, voir docs/02-gameplay.md#rythme-de-déplacement). Un adversaire plus rapide qu'un humain ne se lit pas comme
  *    fort, il se lit comme un tricheur — et perdre contre plus rapide que soi
  *    n'apprend rien sur son propre niveau, ce qui ruinerait un classement.
  * 2. la qualité de décision. Tous VEULENT gagner — même le débutant vise la
@@ -41,9 +40,9 @@ const DIRECTIONS: Direction[] = ["UP", "DOWN", "LEFT", "RIGHT"];
  *   niveau         cadence  vue   pas (méd.)  s/point (méd.)  s/point (p90)
  *   Débutant         500ms    6           24            12.0           15.0
  *   Intermédiaire    400ms    8           20             8.0            8.8
- *   Confirmé         220ms    ∞           20             4.4            4.4
- *   Expert           160ms    ∞           20             3.2            3.2
- *   Impossible       120ms    ∞           20             2.4            2.4
+ *   Confirmé         260ms    ∞           20             5.2            5.2
+ *   Expert           220ms    ∞           20             4.4            4.4
+ *   Impossible       190ms    ∞           20             3.8            3.8
  *
  * Une vue de 6 est un PLANCHER, pas un réglage : c'est la plus petite qui
  * fasse arriver le débutant à la base adverse à tous les coups. En dessous il
@@ -74,6 +73,22 @@ export const BOT_LEVELS = {
     sightRadius: 6,
     defends: false,
     rating: 200,
+    paintIntervalMs: 480,
+    paintFrame: 0,
+    paintErase: 0,
+    paintRating: 150,
+  },
+  apprenti: {
+    label: "Apprenti",
+    intervalMs: 450,
+    chaseChance: 0.95,
+    sightRadius: 7,
+    defends: false,
+    rating: 400,
+    paintIntervalMs: 420,
+    paintFrame: 0,
+    paintErase: 0,
+    paintRating: 450,
   },
   intermediaire: {
     label: "Intermédiaire",
@@ -82,39 +97,79 @@ export const BOT_LEVELS = {
     sightRadius: 8,
     defends: false,
     rating: 600,
+    paintIntervalMs: 370,
+    paintFrame: 0,
+    paintErase: 0,
+    paintRating: 750,
   },
   confirme: {
     label: "Confirmé",
-    intervalMs: 220,
+    intervalMs: 260,
     chaseChance: 1,
     sightRadius: Infinity,
     defends: false,
     rating: 1000,
+    paintIntervalMs: 330,
+    paintFrame: 5,
+    paintErase: 0,
+    paintRating: 1050,
+  },
+  avance: {
+    label: "Avancé",
+    intervalMs: 240,
+    chaseChance: 1,
+    sightRadius: Infinity,
+    defends: false,
+    rating: 1200,
+    paintIntervalMs: 300,
+    paintFrame: 6,
+    paintErase: 2,
+    paintRating: 1350,
   },
   expert: {
     label: "Expert",
-    intervalMs: 160,
+    intervalMs: 220,
     chaseChance: 1,
     sightRadius: Infinity,
     defends: true,
     rating: 1400,
+    paintIntervalMs: 270,
+    paintFrame: 7,
+    paintErase: 3,
+    paintRating: 1650,
   },
   // Le seul niveau qui gagne les face-à-face par la vitesse pure. Toucher se
   // décide à CELUI QUI BOUGE LE PREMIER (voir game-engine/game.ts#canTag) :
-  // à 120 ms, le bot tique plus vite qu'un humain ne réagit (~200 ms), et rafle
-  // donc l'échange chaque fois qu'on se croise. C'est un mur volontaire, pas
+  // à 190 ms, le bot tique à peine moins vite que le rythme maximal et plus vite
+  // qu'un humain ne réagit (~200 ms) : il rafle souvent l'échange quand on se croise. C'est un mur volontaire, pas
   // un palier de progression — d'où son nom.
   impossible: {
     label: "Impossible",
-    intervalMs: 120,
+    intervalMs: 190,
     chaseChance: 1,
     sightRadius: Infinity,
     defends: true,
     rating: 1800,
+    paintIntervalMs: 250,
+    paintFrame: 9,
+    paintErase: 5,
+    paintRating: 1950,
   },
 } as const;
 
 export type BotLevel = keyof typeof BOT_LEVELS;
+
+/*
+ * Au Coloriage (voir paintBots.ts), la cadence est `paintIntervalMs`, plafonnée à 250 ms par pas
+ * (4 pas par seconde) : un humain ne tient pas plus vite, au téléphone encore moins, et un bot plus
+ * rapide gagnerait par la vitesse seule. La difficulté vient de deux leviers de stratégie :
+ * - `paintFrame` : côté maximal des cadres que le bot prévoit de fermer (0 : aucun, il colorie
+ *   seulement les cases voisines) ;
+ * - `paintErase` : distance jusqu'à laquelle il va couper un cadre adverse.
+ * `paintRating` est son classement de départ au Coloriage, mesuré par `npx tsx
+ * src/paintBots.bench.ts` (chaque niveau bat le précédent presque à tous les coups : écarts bornés
+ * à 300 points, soit 85 % de victoires attendues).
+ */
 
 export const DEFAULT_BOT_LEVEL: BotLevel = "intermediaire";
 

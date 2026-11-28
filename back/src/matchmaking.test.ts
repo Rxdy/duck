@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { Tile, type GameMap } from "./game-engine/index.js";
 import { GameRoom } from "./room.js";
-import { Matchmaker, WAIT_FOR_HUMANS_MS } from "./matchmaking.js";
+import { Matchmaker, WAIT_FOR_HUMANS_MS, WAIT_WHEN_ALONE_MS } from "./matchmaking.js";
 
 function fakeSocket() {
   return { send: vi.fn() } as unknown as WebSocket;
@@ -67,6 +67,23 @@ describe("Matchmaker", () => {
     matchmaker.hold("duel", room, async () => {});
 
     expect(matchmaker.find("ffa4")).toBeUndefined();
+  });
+
+  it("fills with bots after the short wait when nobody else can join", async () => {
+    const matchmaker = new Matchmaker();
+    const room = duelRoom();
+    const fill = vi.fn().mockResolvedValue(undefined);
+    const socket = fakeSocket();
+
+    matchmaker.hold("duel", room, fill, WAIT_WHEN_ALONE_MS);
+    room.join("p1", "Alice", socket);
+    expect(lastMessage(socket)).toMatchObject({ type: "WAITING", startsInMs: WAIT_WHEN_ALONE_MS });
+
+    await vi.advanceTimersByTimeAsync(WAIT_WHEN_ALONE_MS - 1);
+    expect(fill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fill).toHaveBeenCalledTimes(1);
+    expect(room.isStarted).toBe(true);
   });
 
   it("starts a full room at once rather than making it sit out the delay", async () => {

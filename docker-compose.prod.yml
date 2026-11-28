@@ -45,6 +45,11 @@ services:
       PORT: "8080"
       DATABASE_URL: postgres://duck:${POSTGRES_PASSWORD:?Définir POSTGRES_PASSWORD dans .env}@db:5432/duck
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://duck.rxdy.fr}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      # Envoi des e-mails (liens de mot de passe). Vide : ces fonctions sont masquées dans le jeu.
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-Duck <ne-pas-repondre@duck.rxdy.fr>}
+      APP_URL: ${APP_URL:-https://duck.rxdy.fr}
     labels:
       # Watchtower (mode --label-enable) met l'image à jour quand un nouveau « latest » est publié.
       - com.centurylinklabs.watchtower.enable=true

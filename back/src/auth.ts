@@ -1,29 +1,13 @@
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { eq, or } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "./db.js";
 import { accounts, sessions } from "./schema.js";
-import { grantStarterSkins } from "./skins.js";
+import { passwordEntropy, REQUIRED_BITS } from "./passwordStrength.js";
+import { giveRandomItem } from "./wardrobe.js";
+import { replayRating } from "./rating.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_PATTERN = /^[a-zA-Z0-9_-]{3,20}$/;
-/**
- * Socle du mot de passe. Volontairement REDONDANT avec la jauge de
- * l'inscription (front/src/lib/passwordStrength.ts) : la jauge guide, elle ne
- * protège pas — n'importe qui peut poster directement sur /register sans
- * passer par le formulaire.
- *
- * La note d'entropie, elle, reste côté client : c'est une aide au choix, pas
- * une frontière de sécurité, et la dupliquer ici imposerait de maintenir deux
- * copies du même calcul (front/ et back/ ne partagent pas de code, voir
- * docs/06-architecture-technique.md).
- */
-const MIN_PASSWORD_LENGTH = 10;
-const PASSWORD_CLASSES = [
-  { pattern: /[a-z]/, label: "une minuscule" },
-  { pattern: /[A-Z]/, label: "une majuscule" },
-  { pattern: /[0-9]/, label: "un chiffre" },
-  { pattern: /[^a-zA-Z0-9]/, label: "un caractère spécial" },
-];
 const SCRYPT_KEY_LENGTH = 64;
 
 /**
@@ -31,7 +15,7 @@ const SCRYPT_KEY_LENGTH = 64;
  * bcrypt/argon2 : suffisant pour un premier système de comptes, et évite les
  * soucis de compilation de binding natif dans des environnements variés.
  */
-function hashPassword(password: string): string {
+export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
   const hash = scryptSync(password, salt, SCRYPT_KEY_LENGTH).toString("hex");
   return `${salt}:${hash}`;
@@ -57,19 +41,21 @@ export function validateCredentials(
     return "Le pseudo doit faire 3 à 20 caractères (lettres, chiffres, - ou _).";
   }
   if (!EMAIL_PATTERN.test(email)) return "Adresse email invalide.";
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    return `Le mot de passe doit faire au moins ${MIN_PASSWORD_LENGTH} caractères.`;
-  }
-  // Tout ce qui manque, d'un coup : renvoyer la première erreur venue ferait
-  // recommencer le joueur autant de fois qu'il lui manque de familles.
-  const missing = PASSWORD_CLASSES.filter((c) => !c.pattern.test(password)).map((c) => c.label);
-  if (missing.length > 0) {
-    return `Le mot de passe doit contenir au moins ${missing.join(", ")}.`;
+  if (passwordEntropy(password) < REQUIRED_BITS) {
+    return "Mot de passe pas assez sûr : rallonge-le, ou mêle majuscules, chiffres et symboles.";
   }
   return undefined;
 }
 
-export class UsernameOrEmailAlreadyUsedError extends Error {}
+export class EmailAlreadyUsedError extends Error {
+  constructor() {
+    super("email déjà utilisé");
+  }
+}
+
+/** Comparaison sans tenir compte de la casse : « Rudy » et « rudy » s'écrivent pareil. */
+const sameText = (column: typeof accounts.username | typeof accounts.email, value: string) =>
+  sql`lower(${column}) = ${value.toLowerCase()}`;
 
 /**
  * Code SQLSTATE d'une violation de contrainte d'unicité sous PostgreSQL.
@@ -104,17 +90,47 @@ function violatedConstraint(error: unknown): string | undefined {
  * (voir db/init/10-anon-id-unique.sql).
  */
 const ANON_ID_CONSTRAINT = "accounts_anon_id_key";
+const TAG_CONSTRAINT = "accounts_tag_key";
+const INSERT_ATTEMPTS = 5;
+
+type Account = typeof accounts.$inferSelect;
+
+/**
+ * Crée la ligne du compte. Deux conflits se réparent seuls : un code joueur déjà
+ * tiré (on en tire un autre), et un `anon_id` de navigateur déjà revendiqué (le
+ * compte s'inscrit sans lui : ces parties sont celles de quelqu'un d'autre).
+ * Reste l'email, que seul le joueur peut changer.
+ */
+async function insertAccount(values: typeof accounts.$inferInsert): Promise<Account> {
+  let anonId = values.anonId ?? null;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const [created] = await db
+        .insert(accounts)
+        .values({ ...values, anonId })
+        .returning();
+      return created!;
+    } catch (error) {
+      const constraint = violatedConstraint(error);
+      if (constraint === undefined) throw error;
+      if (constraint.includes("email")) throw new EmailAlreadyUsedError();
+      if (constraint === ANON_ID_CONSTRAINT) anonId = null;
+      else if (constraint !== TAG_CONSTRAINT || attempt >= INSERT_ATTEMPTS) throw error;
+    }
+  }
+}
 
 export interface AuthResult {
   token: string;
   username: string;
   email: string;
+  tag: string;
 }
 
 /**
  * Crée un compte et une session dans la foulée (inscription = connecté
  * immédiatement, pas d'étape de vérification d'email pour l'instant), et
- * offre les skins de départ (voir back/src/skins.ts). `anonId`, si fourni,
+ * offre un accessoire au hasard (voir back/src/wardrobe.ts). `anonId`, si fourni,
  * est enregistré pour retrouver plus tard les parties jouées avant
  * l'inscription (voir back/src/db.ts).
  */
@@ -124,60 +140,123 @@ export async function registerAccount(
   password: string,
   anonId?: string,
 ): Promise<AuthResult> {
-  // Pas de `select` de vérification avant l'insertion : seule la contrainte
-  // d'unicité de la base tranche sans fenêtre de course (voir
-  // UNIQUE_VIOLATION). C'est aussi un aller-retour de moins.
-  const values = {
+  // Vérification préalable pour répondre clairement ; l'index unique de la base
+  // (db/init/13-unique-sans-casse.sql) tranche les inscriptions simultanées.
+  const address = email.toLowerCase();
+  const taken = await db
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(sameText(accounts.email, address));
+  if (taken.length > 0) throw new EmailAlreadyUsedError();
+
+  const account = await insertAccount({
     username,
-    email,
+    email: address,
     passwordHash: hashPassword(password),
     anonId: anonId ?? null,
-  };
+  });
 
-  let account;
-  try {
-    [account] = await db.insert(accounts).values(values).returning();
-  } catch (error) {
-    const constraint = violatedConstraint(error);
-    if (constraint === undefined) throw error;
+  await giveRandomItem(account.id, "signup");
+  await keepGuestProgress(account.id, account.anonId);
 
-    // L'`anon_id` du navigateur appartient déjà à un autre compte : il n'y a
-    // rien d'anormal à créer un second compte depuis le même appareil, alors
-    // on l'inscrit SANS revendiquer cette identité. Il perd le rattachement
-    // des parties d'avant son inscription — elles sont bien celles de
-    // quelqu'un d'autre.
-    if (constraint === ANON_ID_CONSTRAINT) {
-      [account] = await db
-        .insert(accounts)
-        .values({ ...values, anonId: null })
-        .returning();
-    } else {
-      throw new UsernameOrEmailAlreadyUsedError();
-    }
-  }
-
-  await grantStarterSkins(account!.id);
-
-  return createSession(account!.id, username, email);
+  return createSession(account);
 }
 
 /**
- * `identifier` accepte le pseudo ou l'email indifféremment (les deux sont
- * uniques, voir registerAccount). `undefined` si inconnu ou mot de passe
- * incorrect — pas de distinction entre les deux cas, pour ne pas révéler
- * quels identifiants existent.
+ * Connexion par email, seul identifiant que son propriétaire est seul à porter
+ * et à connaître. `undefined` si inconnu ou mot de passe incorrect — sans
+ * distinction, pour ne pas révéler quels comptes existent.
  */
 export async function loginAccount(
-  identifier: string,
+  email: string,
   password: string,
 ): Promise<AuthResult | undefined> {
-  const [account] = await db
+  const found = await db.select().from(accounts).where(sameText(accounts.email, email.trim()));
+  // Plusieurs lignes ne sont possibles qu'avec d'anciens comptes ne différant que par la casse.
+  const account = found.find(
+    (a) => a.passwordHash !== null && verifyPassword(password, a.passwordHash),
+  );
+  return account && createSession(account);
+}
+
+/** Ce que Google atteste sur la personne, une fois son jeton vérifié (voir google.ts). */
+export interface GoogleProfile {
+  sub: string;
+  email: string;
+  name: string;
+}
+
+/** Un pseudo valide tiré du nom Google. Jamais de l'email, que le classement rendrait public. */
+export function usernameFromName(name: string): string {
+  const cleaned = name
+    .normalize("NFD")
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 15);
+  return cleaned.length >= 3 ? cleaned : "Canard";
+}
+
+/**
+ * Connexion avec Google : retrouve le compte, le rattache, ou le crée.
+ *
+ * Rattachement par email : l'inscription par mot de passe ne vérifie PAS
+ * l'adresse, n'importe qui a donc pu créer un compte avec l'email d'un autre.
+ * Google, lui, prouve à qui elle appartient. Au rattachement, l'ancien mot de
+ * passe et les sessions ouvertes sont donc effacés : sans ça, celui qui avait
+ * créé le compte garderait l'accès à côté de son vrai propriétaire.
+ */
+export async function loginWithGoogle(
+  profile: GoogleProfile,
+  anonId?: string,
+): Promise<AuthResult> {
+  const [known] = await db.select().from(accounts).where(eq(accounts.googleSub, profile.sub));
+  if (known) return createSession(known);
+
+  const [sameEmail] = await db
     .select()
     .from(accounts)
-    .where(or(eq(accounts.email, identifier), eq(accounts.username, identifier)));
-  if (!account || !verifyPassword(password, account.passwordHash)) return undefined;
+    .where(sameText(accounts.email, profile.email));
+  if (sameEmail) {
+    await db
+      .update(accounts)
+      .set({ googleSub: profile.sub, passwordHash: null })
+      .where(eq(accounts.id, sameEmail.id));
+    await db.delete(sessions).where(eq(sessions.accountId, sameEmail.id));
+    return createSession(sameEmail);
+  }
 
-  return createSession(account.id, account.username, account.email);
+  const created = await insertAccount({
+    username: usernameFromName(profile.name),
+    email: profile.email.toLowerCase(),
+    googleSub: profile.sub,
+    anonId: anonId ?? null,
+  });
+  await giveRandomItem(created.id, "signup");
+  await keepGuestProgress(created.id, created.anonId);
+  return createSession(created);
+}
+
+/** Les parties jouées en invité comptent au classement du compte qui les revendique. */
+async function keepGuestProgress(accountId: string, anonId: string | null): Promise<void> {
+  if (!anonId) return;
+  const [rating, paintRating] = await Promise.all([
+    replayRating(anonId),
+    replayRating(anonId, true),
+  ]);
+  await db.update(accounts).set({ rating, paintRating }).where(eq(accounts.id, accountId));
+}
+
+/**
+ * Identifiant sous lequel enregistrer les parties d'un compte : le sien, quel
+ * que soit celui du navigateur utilisé (il est renouvelé à l'inscription, et
+ * diffère d'un appareil à l'autre). Attribué s'il n'en a pas encore.
+ */
+export async function anonIdForAccount(accountId: string): Promise<string> {
+  await db
+    .update(accounts)
+    .set({ anonId: randomUUID() })
+    .where(and(eq(accounts.id, accountId), isNull(accounts.anonId)));
+  const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId));
+  return account!.anonId!;
 }
 
 /** Résout le compte propriétaire d'un token de session, `undefined` s'il est invalide/expiré. */
@@ -188,6 +267,7 @@ export async function getAccountIdForToken(token: string): Promise<string | unde
 
 export interface AccountProfile {
   username: string;
+  tag: string;
   email: string;
   anonId: string | null;
 }
@@ -196,15 +276,12 @@ export interface AccountProfile {
 export async function getAccountById(accountId: string): Promise<AccountProfile | undefined> {
   const [account] = await db.select().from(accounts).where(eq(accounts.id, accountId));
   if (!account) return undefined;
-  return { username: account.username, email: account.email, anonId: account.anonId };
+  const { username, tag, email, anonId } = account;
+  return { username, tag, email, anonId };
 }
 
-async function createSession(
-  accountId: string,
-  username: string,
-  email: string,
-): Promise<AuthResult> {
+export async function createSession(account: Account): Promise<AuthResult> {
   const token = randomUUID();
-  await db.insert(sessions).values({ token, accountId });
-  return { token, username, email };
+  await db.insert(sessions).values({ token, accountId: account.id });
+  return { token, username: account.username, email: account.email, tag: account.tag };
 }

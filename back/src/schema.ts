@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 /**
@@ -31,14 +32,28 @@ export const matches = pgTable("matches", {
  */
 export const accounts = pgTable("accounts", {
   id: uuid("id").primaryKey().defaultRandom(),
-  username: text("username").notNull().unique(),
+  // Libre : plusieurs joueurs peuvent porter le même. C'est `tag` qui les distingue.
+  username: text("username").notNull(),
+  // Code joueur public et unique, attribué par la base (db/init/15-player-tag.sql).
+  tag: text("tag")
+    .notNull()
+    .default(sql`upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 6))`),
   email: text("email").notNull().unique(),
-  passwordHash: text("password_hash").notNull(),
+  // NULL pour un compte qui ne se connecte qu'avec Google.
+  passwordHash: text("password_hash"),
+  googleSub: text("google_sub"),
   anonId: text("anon_id"),
   // Classement Elo (voir back/src/rating.ts), mis à jour à chaque fin de
   // partie. Démarre à zéro (db/init/08-starting-rating.sql) : un nouveau
   // joueur ne peut rien perdre tant qu'il n'a rien gagné.
   rating: integer("rating").notNull().default(0),
+  // Classement du Coloriage (db/init/20-paint-rating.sql), à part de celui des bases. NULL pour
+  // un bot pas encore calibré (voir botAccounts.ts#calibratePaintRatings).
+  paintRating: integer("paint_rating").default(0),
+  // Parties classées jouées au Coloriage : les premières placent le joueur (voir rating.ts).
+  paintGames: integer("paint_games").notNull().default(0),
+  // Victoires d'affilée au Coloriage (voir rating.ts#streakBoost).
+  paintStreak: integer("paint_streak").notNull().default(0),
   // "human" ou "bot" (voir back/src/botAccounts.ts). Jamais transmis au
   // client : un joueur ne doit pas pouvoir dire, en regardant l'interface,
   // s'il affronte un humain. Reflète db/init/07-bot-accounts.sql.
@@ -49,6 +64,11 @@ export const accounts = pgTable("accounts", {
   // db/init/11-bot-level.sql.
   level: text("level"),
   equippedSkinId: uuid("equipped_skin_id"),
+  // Identifiants des accessoires portés (voir wardrobe.ts).
+  outfit: jsonb("outfit"),
+  // Les tenues enregistrées et le numéro de celle qui est portée.
+  outfitPresets: jsonb("outfit_presets"),
+  activePreset: integer("active_preset").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -59,6 +79,17 @@ export const sessions = pgTable("sessions", {
     .notNull()
     .references(() => accounts.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Liens temporaires de mot de passe (db/init/21-password-resets.sql, voir passwordReset.ts). */
+export const passwordResets = pgTable("password_resets", {
+  tokenHash: text("token_hash").primaryKey(),
+  accountId: uuid("account_id")
+    .notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
 });
 
 /**
@@ -109,4 +140,49 @@ export const maps = pgTable("maps", {
   tiles: jsonb("tiles").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  // Reflète db/init/18-map-gallery.sql : « private » ou « public » (en galerie).
+  visibility: text("visibility").notNull().default("private"),
+  publishedAt: timestamp("published_at", { withTimezone: true }),
+});
+
+/** Reflète db/init/14-friends.sql. L'unicité par paire (dans les deux sens) est portée par la base. */
+export const friendships = pgTable(
+  "friendships",
+  {
+    requesterId: uuid("requester_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    addresseeId: uuid("addressee_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.requesterId, table.addresseeId] })],
+);
+
+/** Reflète db/init/16-wardrobe.sql : les accessoires possédés, jamais deux fois le même. */
+export const accountItems = pgTable(
+  "account_items",
+  {
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    itemId: text("item_id").notNull(),
+    source: text("source").notNull(),
+    acquiredAt: timestamp("acquired_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.accountId, table.itemId] })],
+);
+
+/** Reflète db/init/19-chests.sql : les coffres gagnés, en attente, en cours d'ouverture ou ouverts. */
+export const chests = pgTable("chests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  accountId: uuid("account_id")
+    .notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  rarity: text("rarity").notNull(),
+  wonAt: timestamp("won_at", { withTimezone: true }).notNull().defaultNow(),
+  unlockStartedAt: timestamp("unlock_started_at", { withTimezone: true }),
+  openedAt: timestamp("opened_at", { withTimezone: true }),
 });
